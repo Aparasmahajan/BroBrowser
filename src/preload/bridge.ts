@@ -15,6 +15,8 @@ import {
   type Prefs,
   type ProfilesState,
   type DownloadInfo,
+  type OfflineItem,
+  type VideoToolsState,
 } from '../shared/ipc-contract';
 import type { ShortcutsState } from '../shared/shortcuts';
 
@@ -103,6 +105,19 @@ const api: BroApi = {
   downloadAction: (id, action) => ipcRenderer.send(Channel.DownloadCommand, { id, action }),
   clearDownloads: () => ipcRenderer.send(Channel.ClearDownloads),
   chooseDownloadDir: () => ipcRenderer.invoke(Channel.ChooseDownloadDir) as Promise<string | null>,
+  setDownloadPriority: (id, priority) => ipcRenderer.send(Channel.SetDownloadPriority, { id, priority }),
+  addDownload: (url) => ipcRenderer.invoke(Channel.AddDownload, url) as Promise<string | null>,
+  openDownloadsFolder: () => ipcRenderer.send(Channel.OpenDownloadsFolder),
+  pauseAllDownloads: () => ipcRenderer.send(Channel.PauseAllDownloads),
+  resumeAllDownloads: () => ipcRenderer.send(Channel.ResumeAllDownloads),
+
+  showOfflineMenu: () => ipcRenderer.send(Channel.ShowOfflineMenu),
+  saveOffline: (what) => ipcRenderer.send(Channel.SaveOffline, what),
+  getOffline: () => ipcRenderer.invoke(Channel.GetOffline) as Promise<OfflineItem[]>,
+  offlineAction: (id, action) => ipcRenderer.send(Channel.OfflineCommand, { id, action }),
+  clearOffline: () => ipcRenderer.send(Channel.ClearOffline),
+  getVideoTools: () => ipcRenderer.invoke(Channel.GetVideoTools) as Promise<VideoToolsState>,
+  installVideoTools: () => ipcRenderer.send(Channel.InstallVideoTools),
 
   onOpacityChanged: (cb) => on<number>(Event.OpacityChanged, cb),
   onCaptureHiddenChanged: (cb) => on<boolean>(Event.CaptureHiddenChanged, cb),
@@ -122,8 +137,14 @@ const api: BroApi = {
   onPrefsChanged: (cb) => on<Prefs>(Event.PrefsChanged, cb),
   onProfilesChanged: (cb) => on<ProfilesState>(Event.ProfilesChanged, cb),
   onDownloadsChanged: (cb) => on<DownloadInfo[]>(Event.DownloadsChanged, cb),
+  onOfflineChanged: (cb) => on<OfflineItem[]>(Event.OfflineChanged, cb),
+  onVideoToolsChanged: (cb) => on<VideoToolsState>(Event.VideoToolsChanged, cb),
 
   platform: process.platform,
 };
 
-contextBridge.exposeInMainWorld('bro', api);
+// Only Bro's own pages (dist/ui/*.html, also inside app.asar) get the bridge — defence in
+// depth for Library tabs, which live in the tab area next to web pages.
+if (location.protocol === 'file:' && /\/dist\/ui\/[\w-]+\.html$/.test(location.pathname)) {
+  contextBridge.exposeInMainWorld('bro', api);
+}

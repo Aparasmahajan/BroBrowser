@@ -1,7 +1,7 @@
 // Browser chrome: renders the tab strip + toolbar and drives navigation via the
 // typed `window.bro` bridge. The screen-share control is NOT here — it lives on
 // the Settings page (gear button / Ctrl/Cmd+Shift+S).
-import { type DownloadInfo, type ProfilesState, type SearchConfig, type TabState } from '../shared/ipc-contract';
+import { type DownloadInfo, type OfflineItem, type ProfilesState, type SearchConfig, type TabState } from '../shared/ipc-contract';
 
 const bro = window.bro;
 const $ = <T extends HTMLElement>(id: string): T => {
@@ -31,6 +31,7 @@ $('btn-webstore').addEventListener('click', () => bro.newTab('https://chromewebs
 $('btn-zoom').addEventListener('click', () => bro.runCommand('page.zoomReset'));
 $('btn-profile').addEventListener('click', () => bro.showProfileMenu());
 $('btn-downloads').addEventListener('click', () => bro.runCommand('app.downloads'));
+$('btn-offline').addEventListener('click', () => bro.showOfflineMenu());
 
 const bookmarkBtn = $<HTMLButtonElement>('btn-bookmark');
 bookmarkBtn.addEventListener('click', () => {
@@ -195,13 +196,30 @@ function render(tabs: TabState[]): void {
     forward.disabled = !activeTab.canGoForward;
     const canBookmark = !!activeTab.url;
     bookmarkBtn.disabled = !canBookmark;
-    bookmarkBtn.textContent = activeTab.bookmarked ? '★' : '☆'; // filled vs outline star
-    bookmarkBtn.classList.toggle('on', activeTab.bookmarked);
+    bookmarkBtn.classList.toggle('on', activeTab.bookmarked); // filled star
+    bookmarkBtn.title = activeTab.bookmarked ? 'Edit bookmark — click to remove (Ctrl/Cmd+D)' : 'Bookmark this page (Ctrl/Cmd+D)';
     const zoom = Math.round(activeTab.zoom * 100);
     zoomBtn.hidden = zoom === 100;
     omnibox.classList.toggle('zoomed', zoom !== 100); // room for the badge
     zoomBtn.textContent = `${zoom}%`;
+    // "Save for offline" works on any web page (the menu says what it can do); a small dot
+    // says a video was found. It is never greyed out — Bro's own pages just have nothing to save.
+    const offline = $<HTMLButtonElement>('btn-offline');
+    const web = /^https?:/i.test(activeTab.url);
+    offline.classList.toggle('has-video', activeTab.hasVideo);
+    offline.classList.toggle('idle', !web);
+    offline.title = activeTab.hasVideo
+      ? 'Video found — save this page and its video for offline (Ctrl/Cmd+S)'
+      : web
+        ? 'Save this page (and any video on it) for offline (Ctrl/Cmd+S)'
+        : 'Save for offline — open a web page to save it';
   }
+}
+
+/** Fill a toolbar progress ring: 0–1, or null for "busy, size unknown" (spins). */
+function setRing(ring: Element, fraction: number | null): void {
+  ring.classList.toggle('spin', fraction === null);
+  (ring as SVGElement).style.setProperty('--p', String(fraction === null ? 25 : Math.max(2, Math.min(100, fraction * 100))));
 }
 
 bro.onTabsChanged(render);
@@ -223,16 +241,22 @@ void bro.getProfiles().then(renderProfiles);
 let knownDownloads = new Set<string>();
 function renderDownloads(list: DownloadInfo[]): void {
   const btn = $('btn-downloads');
-  btn.hidden = list.length === 0;
   const active = list.filter((d) => d.status === 'downloading');
+  const queued = list.filter((d) => d.status === 'queued').length;
   const badge = $('dl-badge');
-  badge.hidden = active.length === 0;
-  badge.textContent = String(active.length);
-  const total = active.reduce((a, d) => a + Math.max(0, d.total), 0);
-  const got = active.reduce((a, d) => a + d.received, 0);
-  const bar = $('dl-progress');
-  bar.hidden = active.length === 0 || total <= 0;
-  bar.style.width = total > 0 ? `${Math.min(100, (got / total) * 100)}%` : '0';
+  badge.hidden = active.length + queued === 0;
+  badge.textContent = String(active.length + queued);
+  // Chrome-style ring around the icon: overall progress of what's running.
+  const sized = active.filter((d) => d.total > 0);
+  const total = sized.reduce((a, d) => a + d.total, 0);
+  const got = sized.reduce((a, d) => a + d.received, 0);
+  const ring = $('dl-ring');
+  ring.toggleAttribute('hidden', active.length === 0);
+  setRing(ring, total > 0 ? got / total : null);
+  btn.classList.toggle('busy', active.length > 0);
+  btn.title = active.length || queued
+    ? `Downloads — ${active.length} downloading${queued ? `, ${queued} queued` : ''} (Ctrl/Cmd+J)`
+    : 'Downloads (Ctrl/Cmd+J)';
   // A new download started: draw the eye to the button.
   const fresh = list.some((d) => !knownDownloads.has(d.id));
   if (fresh && knownDownloads.size + list.length > 0 && btn.dataset.ready) {
@@ -244,6 +268,30 @@ function renderDownloads(list: DownloadInfo[]): void {
   btn.dataset.ready = '1';
 }
 bro.onDownloadsChanged(renderDownloads);
+
+// --- Save for offline button: badge + progress while saves run ---------------
+let knownOffline = new Set<string>();
+function renderOffline(list: OfflineItem[]): void {
+  const btn = $('btn-offline');
+  const active = list.filter((o) => o.status === 'working' || o.status === 'queued');
+  const badge = $('off-badge');
+  badge.hidden = active.length === 0;
+  badge.textContent = String(active.length);
+  const cur = list.find((o) => o.status === 'working');
+  const ring = $('off-ring');
+  ring.toggleAttribute('hidden', !cur);
+  setRing(ring, cur && cur.total > 0 ? cur.received / cur.total : null);
+  btn.classList.toggle('busy', !!cur);
+  if (list.some((o) => !knownOffline.has(o.id)) && btn.dataset.ready) {
+    btn.classList.remove('pulse');
+    void btn.offsetWidth;
+    btn.classList.add('pulse');
+  }
+  knownOffline = new Set(list.map((o) => o.id));
+  btn.dataset.ready = '1';
+}
+bro.onOfflineChanged(renderOffline);
+void bro.getOffline().then(renderOffline);
 void bro.getDownloads().then(renderDownloads);
 void bro.listTabs().then(render);
 

@@ -6,7 +6,7 @@ Open work: [`TODO.md`](./TODO.md).
 
 ## What Bro is
 
-A Chromium-based desktop browser on **Electron 44.7.0** (TypeScript, esbuild,
+A Chromium-based desktop browser on **castlabs Electron 44.5.1+wvcus** (Electron + Widevine) (TypeScript, esbuild,
 no UI framework) whose window is **hidden from screen share** (`setContentProtection`)
 and can be **faded** (`setOpacity`). Windows 11 is the dev/target machine; macOS
 is supported by the code but not built here.
@@ -32,8 +32,19 @@ is supported by the code but not built here.
   `persist:bro-profile-<id>`. `Browser.profileSession()` wires each session once
   (ad blocking, YouTube shield, downloads, extensions). Current profile = active tab's.
 - Downloads (`downloads.ts`): segmented engine for range-capable http(s) files,
-  Chromium's DownloadItem otherwise; state in `data/downloads.json` (private ones never).
+  Chromium's DownloadItem otherwise, BitTorrent (`torrents.ts`) for magnet links / .torrent files;
+  state in `data/downloads.json` (private ones never). FDM-style queue: `Prefs.maxDownloads`
+  (default 4) run at once, the rest are `queued` and start by priority (high → normal → low), then
+  first-come; "Start now" (`forced`) runs outside the limit; downloads running at quit get their
+  slots back first on the next launch.
+- Settings + Library pages share `src/ui/pages.css` (Chrome-style: header with search, side nav,
+  cards). Toolbar icons are an inline SVG sprite in each page.
 - Right-click: `context-menu.ts`, wired from `TabManager.onContextMenu`.
+- Save for offline (`offline.ts` + `video-tools.ts`): `session.webRequest.onResponseStarted`
+  sniffs videos/HLS/DASH per tab (`TabState.hasVideo` lights the toolbar button); a save is a
+  folder `<downloadDir>/Bro Offline/<title>/` with `page.mhtml` (`webContents.savePage`),
+  the videos (yt-dlp, run as a child process), subtitles and a generated `index.html` player.
+  State in `data/offline.json` (private-tab saves never). Tools live in `userData/tools`.
 
 ## Decisions worth knowing (and why)
 
@@ -46,6 +57,63 @@ is supported by the code but not built here.
 - A tab whose webContents dies on its own is dropped on `destroyed` (prevents a
   main-process crash in the tab list).
 - Private tabs: no history, never saved/exported, extensions off, wiped on last close.
+
+- Offline saves try: the right-clicked video, **yt-dlp on the page URL** (it knows 1000s of
+  sites), then the streams Bro sniffed — HLS and plain files through **the tab's own session**
+  (`stream-grabber.ts`, Chromium's network stack: same cookies/UA/TLS, so bot walls and signed
+  CDN links let it through), DASH through yt-dlp. yt-dlp gets the tab's cookies (temp Netscape
+  file, deleted after) + UA + Referer, and is retried with `--impersonate chrome` when refused.
+  One save runs at a time (slow links do better that way).
+- Library tabs (`bro://downloads|offline|history|bookmarks|sessions` → `library.html?tab=1#view`):
+  `TabManager` gives them the bridge preload and marks them `internal`; navigating anywhere else
+  replaces the tab (`replaceTab`), `hook()` hides them from extensions, sessions store them as
+  `bro://…`. `Browser.send` also feeds them live updates.
+- A single save whose page yt-dlp reads as a playlist (Udemy lecture → course) is stopped at the
+  `after_filter` print, then `--flat-playlist` finds the entry whose id is in the page URL. Don't
+  use `--match-filters` for that: it opens every entry first (534 Udemy API calls).
+- Never hand yt-dlp a stream URL without `--use-extractors generic`: site extractors match by
+  host, e.g. `udemy.com/assets/….m3u8` was treated as a Udemy course → 403.
+- Browser-path HLS: picks the variant for the quality setting (+ its EXT-X-MEDIA audio), mirrors
+  segments/keys/init into `.bro-stream-<hash>/` (kept between retries, so it resumes), then
+  `ffmpeg -allowed_extensions ALL -protocol_whitelist file,crypto,data` joins them. AES-128 with
+  KEYFORMAT identity is plain HLS; any other key method/format is DRM and refused. Live streams
+  (no ENDLIST) are refused.
+- yt-dlp needs a JS runtime for YouTube: Bro passes its **own Electron binary** with
+  `ELECTRON_RUN_AS_NODE=1` (`--js-runtimes node:<execPath>`). Don't disable Electron's
+  RunAsNode fuse, or YouTube saves lose formats.
+- `onResponseStarted` is used because Ghostery owns `onBeforeRequest`/`onHeadersReceived`
+  (Electron allows one listener per webRequest event per session).
+- Subtitles are inlined into `index.html` as blob: URLs — Chromium refuses `<track>` files
+  from file:// pages. MHTML pages run with scripts disabled (`executeJavaScript` never answers).
+- ffmpeg is ffmpeg-static b6.1.1 (one gz binary, ~30 MB; hashes pinned in `video-tools.ts`);
+  yt-dlp is always the latest release, checked against its SHA2-256SUMS. Asking yt-dlp for every
+  English subtitle variant (`en.*`) gets HTTP 429 from YouTube — keep the explicit list.
+- yt-dlp's catch-all extractors (`Generic`, `HTML5MediaEmbed`) title videos "<page> (1)", so
+  only known sites rename a save to the video's own title.
+
+- **Widevine / Netflix:** `electron` is castlabs' build (installed from the release tarball URL in
+  package.json — npm can't reach it over git/ssh here; run `node node_modules/electron/install.js`
+  with `NODE_TLS_REJECT_UNAUTHORIZED=0` afterwards). `index.ts` waits for `components.whenReady()`
+  (max 15 s) before the window opens, else an early page sees no CDM (M7701-1003). Its exe has a
+  *development* VMP signature: Netflix requests a licence and gets an answer but never a key → E100.
+  Fix = production signing with castlabs EVS (`scripts/evs.mjs`, `npm run vmp`; needs the owner's EVS
+  account). Packaging: `electronDist` = node_modules/electron/dist, `afterPack` signs. Checked with
+  Shaka's Widevine demo (licence + decrypt OK) and Netflix's EME trace.
+- User agent: `app.userAgentFallback` drops the `Electron/…` and `bro-browser/…` tokens (plain Chrome
+  UA, as Brave does); Netflix and Google sign-in reject Electron UAs.
+- `npmRebuild: false` in electron-builder.yml: the native modules ship Node-API prebuilds; rebuilding
+  needs Visual Studio (absent here) and failed on `bufferutil`.
+- Torrents use **WebTorrent** (ESM-only → `external` in esbuild, loaded with `import()` on first use).
+  Its WebRTC dependency `webrtc-polyfill` (native `node-datachannel`, fails to build here) is
+  replaced by `stubs/webrtc-polyfill` through `overrides` in package.json — install with
+  `npm install --install-links` so the stub is copied, not linked. Result: TCP/uTP peers, DHT,
+  trackers; no browser (WebRTC) peers. Torrents stop when done (no seeding); the .torrent is kept
+  in `userData/torrents/<infohash>.torrent` so a stopped one resumes (WebTorrent re-checks pieces).
+- Bro pauses a Chromium item itself while it probes ranges or while the item waits in the queue;
+  the `held` set stops that pause from being shown as (or counted as) the user's.
+- Chromium allows 6 connections per host, shared by the session's `net.request`s: a new download
+  from a host already busy with segmented downloads only reaches `will-download` once a socket
+  frees. Queue tests use 1 connection per download for that reason.
 
 ## Environment quirks (this dev machine)
 
@@ -82,8 +150,12 @@ pages on `--remote-debugging-port=9333`). Key tricks:
   `item.click()`. Mouse input via `sendInputEvent` is dropped while the screen is locked.
 - Downloads: `tests/e2e/fixtures/download-server.mjs` (ranges, throttle, flaky, bump).
   Point `downloadDir` at a temp folder during tests and reset `prefs.json` after.
+- Pages in hidden tabs pause video while the screen is locked ("video-only background media was
+  paused"). Test playback in an offscreen `BrowserWindow` from main instead.
 - `capturePage()` on the window is blank while screen-share hiding is on; capture
-  individual views instead (and it fails while the screen is locked).
+  individual views instead (and it fails while the screen is locked). An offscreen
+  `BrowserWindow` (`webPreferences.offscreen: true`) still renders while locked.
+- Offline: `tests/e2e/fixtures/offline-server.mjs` + `offline-suite.mjs` (see its README).
 
 ## Last verified state (2026-10-12)
 
