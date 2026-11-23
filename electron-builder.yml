@@ -2,6 +2,7 @@
 #   npm run dist        # current OS
 #   npm run dist:win    # Windows NSIS installer + portable .exe
 #   npm run dist:mac    # macOS .dmg + .zip  (must run on a Mac)
+#   npm run dist:linux  # Linux AppImage (runs on Kali, Ubuntu, Mint, …)
 #
 # NOTE: packaging downloads toolchain binaries (app-builder, winCodeSign, nsis,
 # notarytool) from GitHub on first run. On a network that blocks those, run the
@@ -68,6 +69,25 @@ mac:
 
 dmg:
   artifactName: ${productName}-${version}-${arch}.dmg
+
+# ---- Linux ---------------------------------------------------------------
+# AppImage is portable across distributions (no install needed, just chmod +x
+# and run), so it's the default and builds without extra packaging metadata.
+# To also ship a .deb, add `deb` to the target list and set a `maintainer`
+# ("Name <email>") — fpm requires it and the build fails otherwise.
+linux:
+  # icon: build/icon.png   # add a 512x512 .png (or a build/icons/ dir), then uncomment
+  category: Network
+  synopsis: Fast, privacy browser with window opacity and overlay mode
+  description: >-
+    Bro is a fast, privacy-focused browser with per-window opacity and a
+    click-through overlay mode. (Screen-share invisibility is Windows/macOS only.)
+  target:
+    - target: AppImage
+      arch: [x64]
+
+appImage:
+  artifactName: ${productName}-${version}-${arch}.AppImage
 
 # ---- Auto-update ---------------------------------------------------------
 # electron-updater reads this. Replace with your real release host before

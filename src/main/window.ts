@@ -76,9 +76,11 @@ export class MainWindow {
   }
 
   private applyCaptureHidden(): void {
-    // One call, two OSes:
+    // One call, per OS:
     //   Windows → SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)
     //   macOS   → NSWindow.sharingType = NSWindowSharingNone
+    //   Linux   → no-op (Chromium doesn't implement content protection there;
+    //             Settings says so). Harmless to call, so no platform guard.
     this.win.setContentProtection(this.captureHidden);
   }
 

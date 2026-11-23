@@ -38,6 +38,7 @@ function h<K extends keyof HTMLElementTagNameMap>(
 }
 
 const isMac = bro.platform === 'darwin';
+const isLinux = bro.platform === 'linux';
 document.body.classList.add(isMac ? 'is-mac' : 'is-win');
 
 function flash(el: HTMLElement, text: string, kind: 'ok' | 'err' = 'ok'): void {
@@ -58,6 +59,13 @@ const captureDetail = $('capture-detail');
 function renderCapture(hidden: boolean): void {
   pill.setAttribute('aria-checked', String(hidden));
   captureText.textContent = hidden ? 'ON' : 'OFF';
+  if (isLinux) {
+    // Chromium's setContentProtection is a no-op on Linux, so this window stays
+    // visible to screen capture regardless of the toggle. Say so plainly rather
+    // than claim a protection that isn't there.
+    captureDetail.textContent = 'Not supported on Linux — this window stays visible to screen share';
+    return;
+  }
   captureDetail.textContent = hidden
     ? isMac
       ? 'NSWindowSharingNone — excluded from macOS capture'
