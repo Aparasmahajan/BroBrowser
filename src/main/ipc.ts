@@ -40,6 +40,7 @@ export function registerIpc(mw: MainWindow, browser: Browser): void {
   ipcMain.handle(Channel.GetCaptureHidden, () => mw.getCaptureHidden());
   ipcMain.on(Channel.SetOverlayMode, (_e, on: boolean) => mw.setOverlayMode(on));
   ipcMain.handle(Channel.GetOverlayMode, () => mw.getOverlayMode());
+  ipcMain.handle(Channel.GetCleanShare, () => browser.cleanShare.state());
 
   // Tabs / navigation.
   ipcMain.on(Channel.TabNew, (_e, url?: string) => tabs.newTab(url));

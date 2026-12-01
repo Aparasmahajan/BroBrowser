@@ -1,7 +1,7 @@
 // Settings page (its own overlay view): privacy + appearance switches, startup,
 // search engines, the keyboard-shortcut editor and data import/export. Uses
 // the privileged `window.bro` bridge.
-import { PROFILE_COLORS, type AdblockStats, type Prefs, type ProfilesState, type SearchConfig, type SearchEngine, type VideoToolsState } from '../shared/ipc-contract';
+import { PROFILE_COLORS, type AdblockStats, type CleanShareState, type Prefs, type ProfilesState, type SearchConfig, type SearchEngine, type VideoToolsState } from '../shared/ipc-contract';
 import { codeToKey, formatAccel, isValidBinding, toAccelerator } from '../shared/keys';
 import { DEFAULT_SEARCH, engineProblem } from '../shared/search';
 import {
@@ -134,9 +134,9 @@ function renderCapture(hidden: boolean): void {
   captureText.textContent = hidden ? 'ON' : 'OFF';
   if (isLinux) {
     // Chromium's setContentProtection is a no-op on Linux, so this window stays
-    // visible to screen capture regardless of the toggle. Say so plainly rather
-    // than claim a protection that isn't there.
-    captureDetail.textContent = 'Not supported on Linux — this window stays visible to screen share';
+    // visible to screen capture regardless of the toggle. Point the user at the
+    // clean-share workaround below instead of claiming a protection that isn't there.
+    captureDetail.textContent = 'Not supported on Linux — use Clean screen share below';
     return;
   }
   captureDetail.textContent = hidden
@@ -150,6 +150,32 @@ pill.addEventListener('click', () => {
   bro.setCaptureHidden(pill.getAttribute('aria-checked') !== 'true');
 });
 bro.onCaptureHiddenChanged(renderCapture);
+
+// --- Clean screen share (Linux/X11 only) ----------------------------------
+const cleanRow = $('clean-share-row');
+const cleanNote = $('clean-share-note');
+const cleanPill = $('clean-share-pill');
+const cleanText = $('clean-share-text');
+const cleanDetail = $('clean-share-detail');
+
+function renderCleanShare(s: CleanShareState): void {
+  // Linux-only feature: the row/note stay hidden everywhere else.
+  cleanRow.hidden = !s.supported;
+  cleanNote.hidden = !s.supported;
+  if (!s.supported) return;
+  cleanPill.setAttribute('aria-checked', String(s.active));
+  cleanText.textContent = s.active ? 'ON' : 'OFF';
+  cleanDetail.textContent = s.error
+    ? s.error
+    : s.active
+      ? 'Running — share the “Bro Clean Screen” window in your meeting'
+      : 'Off — turn on, then share the “Bro Clean Screen” window';
+  cleanDetail.classList.toggle('err', !!s.error);
+}
+
+cleanPill.addEventListener('click', () => bro.runCommand('stealth.cleanShare'));
+bro.onCleanShareChanged(renderCleanShare);
+void bro.getCleanShare().then(renderCleanShare);
 
 // --- Adblock ---------------------------------------------------------------
 const adPill = $('adblock-pill');
@@ -228,7 +254,17 @@ function renderPrefs(p: Prefs): void {
   $<HTMLSelectElement>('vid-quality').value = String(p.videoQuality);
   $('vid-subs').setAttribute('aria-checked', String(p.videoSubtitles));
   $('vid-subs-text').textContent = p.videoSubtitles ? 'ON' : 'OFF';
+  // Linux screenshot guard (the row only shows on Linux).
+  $('shot-guard-row').hidden = !isLinux;
+  $('shot-guard-pill').setAttribute('aria-checked', String(p.screenshotGuard));
+  $('shot-guard-text').textContent = p.screenshotGuard ? 'ON' : 'OFF';
+  $('shot-guard-detail').textContent = p.screenshotGuard
+    ? 'On — Bro hides itself while a screenshot tool is capturing'
+    : 'Off — screenshot tools capture Bro like any window';
 }
+$('shot-guard-pill').addEventListener('click', () =>
+  bro.setPrefs({ screenshotGuard: $('shot-guard-pill').getAttribute('aria-checked') !== 'true' }),
+);
 $('vid-quality').addEventListener('change', () => bro.setPrefs({ videoQuality: Number($<HTMLSelectElement>('vid-quality').value) }));
 $('vid-subs').addEventListener('click', () =>
   bro.setPrefs({ videoSubtitles: $('vid-subs').getAttribute('aria-checked') !== 'true' }),

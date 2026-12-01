@@ -17,6 +17,7 @@ export const Channel = {
   GetCaptureHidden: 'win:get-capture-hidden',
   SetOverlayMode: 'win:set-overlay-mode',
   GetOverlayMode: 'win:get-overlay-mode',
+  GetCleanShare: 'win:get-clean-share',
 
   // Tabs / navigation.
   TabNew: 'tab:new',           // payload: string | undefined (url)
@@ -120,6 +121,7 @@ export const Event = {
   OpacityChanged: 'evt:opacity-changed',
   CaptureHiddenChanged: 'evt:capture-hidden-changed',
   OverlayModeChanged: 'evt:overlay-mode-changed',
+  CleanShareChanged: 'evt:clean-share-changed',
   MaximizedChanged: 'evt:maximized-changed',
   TabsChanged: 'evt:tabs-changed',       // payload: TabState[]
   FocusOmnibox: 'evt:focus-omnibox',     // tell the chrome UI to focus the address bar
@@ -268,6 +270,7 @@ export interface Prefs {
   torrents: boolean;             // open magnet links and .torrent files in Bro (off = hand them to the system)
   videoQuality: number;          // offline videos: max height (360/480/720/1080), 0 = best, -1 = audio only
   videoSubtitles: boolean;       // offline videos: also save English subtitles
+  screenshotGuard: boolean;      // Linux: hide Bro while a screenshot tool grabs the screen (default off)
 }
 
 export interface AdblockStats {
@@ -276,6 +279,13 @@ export interface AdblockStats {
   ready: boolean;    // engine loaded yet
   loading: boolean;  // download/parse in progress
   error?: string;    // last load failure, if any
+}
+
+/** Linux clean screen share (share a window without Bro in it). */
+export interface CleanShareState {
+  supported: boolean; // true only on Linux/X11
+  active: boolean;    // the "Bro Clean Screen" mirror is running
+  error?: string;     // last failure (missing deps, etc.)
 }
 
 export interface Bookmark {
@@ -325,6 +335,7 @@ export interface BroApi {
   getCaptureHidden(): Promise<boolean>;
   setOverlayMode(on: boolean): void;
   getOverlayMode(): Promise<boolean>;
+  getCleanShare(): Promise<CleanShareState>;
 
   newTab(url?: string): void;
   closeTab(id: number): void;
@@ -410,6 +421,7 @@ export interface BroApi {
   onOpacityChanged(cb: (value: number) => void): () => void;
   onCaptureHiddenChanged(cb: (hidden: boolean) => void): () => void;
   onOverlayModeChanged(cb: (on: boolean) => void): () => void;
+  onCleanShareChanged(cb: (s: CleanShareState) => void): () => void;
   onMaximizedChanged(cb: (maximized: boolean) => void): () => void;
   onTabsChanged(cb: (tabs: TabState[]) => void): () => void;
   onFocusOmnibox(cb: () => void): () => void;

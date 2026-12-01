@@ -35,5 +35,8 @@
   },
   "overrides": {
     "webrtc-polyfill": "file:./stubs/webrtc-polyfill"
+  },
+  "allowScripts": {
+    "electron": true
   }
 }

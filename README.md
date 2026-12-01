@@ -37,7 +37,8 @@ out of the box, and **supports Chrome Web Store extensions**.
 | **Keyboard shortcuts** | Every shortcut is **rebindable** in Settings, groups switch on/off, a **master switch** cuts off chosen groups at once, and **your own shortcuts** open a site or search — in-app or system-wide. |
 | **Chrome extensions** | Install from the **Chrome Web Store** (🧩 button → chromewebstore.google.com), toolbar action icons, installed extensions restored on launch. |
 | **Your data** | Export/import one `.json` backup (bookmarks, history, sessions, shortcuts, search engines, startup choice); clear history, cookies, cache. |
-| **Cross-platform** | One codebase for Windows 11, macOS and Linux. (Screen-share invisibility is Windows/macOS only — Chromium can't exclude a window from capture on Linux.) |
+| **Cross-platform** | One codebase for Windows 11, macOS and Linux. (On Windows/macOS the window is excluded from capture directly; on Linux use **Clean screen share** — see below.) |
+| **Screen-share hiding (Linux)** | Linux has no exclude-from-capture, so Bro ships four tools: **clean-share window** (`Ctrl+Shift+M`, share "Bro Clean Screen"), a **screenshot guard** (Settings → Privacy, off by default), a **Wayland ScreenCast portal**, and an **Xephyr stage** for "Entire screen". See [docs/LINUX.md](docs/LINUX.md) for setup and dependencies. |
 
 ---
 
