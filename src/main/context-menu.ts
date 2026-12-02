@@ -21,6 +21,10 @@ export interface ContextMenuDeps {
   searchEngineName(): string;
   profiles(): Profile[];
   extensionItems(profileId: string, wc: WebContents, params: ContextMenuParams): MenuItem[];
+  /** Float the page's video (picture-in-picture). */
+  pip(wc: WebContents): void;
+  /** Reader view on/off for a tab. */
+  reader(tabId: number): void;
 }
 
 const shorten = (s: string, n = 32) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -63,6 +67,7 @@ export function showTabContextMenu(wc: WebContents, params: ContextMenuParams, c
     const kind = params.mediaType;
     // Streaming players hand the element a blob: URL — the page itself is what can be saved then.
     const direct = !!src && !src.startsWith('blob:');
+    if (kind === 'video') items.push({ label: 'Picture in picture', click: () => deps.pip(wc) });
     items.push({ label: `Save ${kind} for offline`, click: () => deps.saveOffline(wc, 'video', direct ? src : undefined) });
     if (direct) {
       items.push(
@@ -98,6 +103,9 @@ export function showTabContextMenu(wc: WebContents, params: ContextMenuParams, c
     );
     sep();
     const page = wc.getURL();
+    if (ctx.tabId >= 0 && (/^https?:/i.test(page) || page.startsWith('data:'))) {
+      items.push({ label: page.startsWith('data:') ? 'Exit reader view' : 'Reader view', click: () => deps.reader(ctx.tabId) });
+    }
     if (/^https?:/i.test(page)) {
       items.push({ label: 'Save page + video for offline', click: () => deps.saveOffline(wc, 'page+video') });
       items.push({ label: 'Save page as…', click: () => deps.saveAs(page, wc) });

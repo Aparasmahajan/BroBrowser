@@ -42,6 +42,22 @@ export function commandHandlers(mw: MainWindow, browser: Browser): Record<Comman
     'tab.goto7': () => tabs().activateIndex(6),
     'tab.goto8': () => tabs().activateIndex(7),
     'tab.gotoLast': () => tabs().activateIndex(-1),
+    'tab.search': () => browser.showPalette('tabs'),
+    'tab.pin': () => {
+      const t = tabs().list().find((x) => x.active);
+      if (t) tabs().setPinned(t.id, !t.pinned);
+    },
+    'tab.mute': () => {
+      const t = tabs().list().find((x) => x.active);
+      if (t) tabs().setMuted(t.id, !t.muted);
+    },
+    'tab.group': () => browser.groupTab(),
+    'tab.split': () => tabs().toggleSplit(),
+    'tab.sleep': () => {
+      // The active tab can't sleep; this puts every other idle tab to sleep now.
+      for (const t of tabs().list()) if (!t.active && !t.pinned) tabs().sleep(t.id);
+    },
+    'tab.verticalTabs': () => browser.setPrefs({ verticalTabs: !browser.getPrefs().verticalTabs }),
 
     'nav.back': () => tabs().back(),
     'nav.forward': () => tabs().forward(),
@@ -61,6 +77,8 @@ export function commandHandlers(mw: MainWindow, browser: Browser): Record<Comman
     'page.viewSource': () => tabs().viewSource(),
     'page.devtools': () => tabs().activeWebContents?.toggleDevTools(),
     'page.saveOffline': () => browser.saveOffline('page+video'),
+    'page.reader': () => void browser.toggleReader(),
+    'page.pip': () => void browser.pip(),
 
     'app.bookmark': () => browser.bookmarkActiveTab(),
     'app.library': () => browser.toggleLibrary(),
@@ -69,5 +87,7 @@ export function commandHandlers(mw: MainWindow, browser: Browser): Record<Comman
     'app.offline': () => browser.openLibraryTab('offline'),
     'app.saveSession': () => browser.saveSessionNow(),
     'app.settings': () => browser.toggleSettings(),
+    'app.palette': () => browser.showPalette('all'),
+    'app.sidebar': () => browser.setPrefs({ sidebar: !browser.getPrefs().sidebar }),
   };
 }

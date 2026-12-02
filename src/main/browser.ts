@@ -1,7 +1,7 @@
-import { Menu, WebContentsView, session, shell, type Session, type WebContents } from 'electron';
+import { Menu, WebContentsView, session, shell, type ContextMenuParams, type MenuItemConstructorOptions, type Session, type WebContents } from 'electron';
 import { join } from 'node:path';
 import type { MainWindow } from './window';
-import { CHROME_H } from './window';
+import { CHROME_H, PANEL_W, RAIL_W, VTABS_W } from './window';
 import { TabManager, type TabSessions } from './tabs';
 import { Library } from './library';
 import { AdBlock } from './adblock';
@@ -17,9 +17,25 @@ import { OfflineManager } from './offline';
 import { VideoTools } from './video-tools';
 import { CleanShare } from './clean-share';
 import { ScreenshotGuard } from './screenshot-guard';
-import { showTabContextMenu, showUiContextMenu } from './context-menu';
-import { Event, type FindPayload, type LibraryView, type OfflineWhat, type Prefs, type ProfilesState } from '../shared/ipc-contract';
-import type { CustomShortcut } from '../shared/shortcuts';
+import { showTabContextMenu, showUiContextMenu, type ContextMenuDeps } from './context-menu';
+import type { TabContext } from './tabs';
+import { Palette } from './palette';
+import { WebPanels } from './panels';
+import { extractArticle, readerUrl } from './reader';
+import { togglePip } from './pip';
+import {
+  Event,
+  GROUP_COLORS,
+  type FindPayload,
+  type LayoutState,
+  type LibraryView,
+  type OfflineWhat,
+  type PaletteData,
+  type PaletteMode,
+  type Prefs,
+  type ProfilesState,
+} from '../shared/ipc-contract';
+import { COMMANDS, type CommandId, type CustomShortcut } from '../shared/shortcuts';
 
 const BRIDGE_PRELOAD = join(__dirname, '../preload/bridge.js');
 const CHROME_PRELOAD = join(__dirname, '../preload/chrome.js'); // bridge + extension toolbar
@@ -43,7 +59,12 @@ const DEFAULT_PREFS: Prefs = {
   videoQuality: 720,
   videoSubtitles: true,
   screenshotGuard: false,
+  verticalTabs: false,
+  sidebar: true,
+  tabSleepMinutes: 60,
 };
+/** Settings → "Put inactive tabs to sleep after" choices (minutes, 0 = never). */
+const SLEEP_CHOICES = [0, 5, 15, 30, 60, 120, 240];
 /** "Save for offline" quality choices: max height, 0 = best, -1 = audio only. */
 const VIDEO_QUALITIES: [number, string][] = [
   [360, '360p — smallest, fine for slides and talks'],
@@ -84,6 +105,11 @@ export class Browser {
   readonly offline: OfflineManager;
   readonly cleanShare: CleanShare;
   readonly screenshotGuard: ScreenshotGuard;
+  readonly palette: Palette;
+  readonly panels: WebPanels;
+  private readonly sleepTimer: NodeJS.Timeout;
+  /** Split-view divider x reported by the tab manager (null = no split showing). */
+  private splitX: number | null = null;
 
   private open: WebContentsView | null = null;
   private lastFind = '';
@@ -186,20 +212,23 @@ export class Browser {
     this.extensions.ensure(DEFAULT_PROFILE);
 
     // Right-click menus.
-    this.tabs.onContextMenu = (wc, params, ctx) =>
-      showTabContextMenu(wc, params, ctx, {
-        window: win,
-        openTab: (url, o) => this.tabs.newTab(url, o),
-        saveAs: (url, w) => this.downloads.saveAs(url, w),
-        saveOffline: (w, what, mediaUrl) => this.saveOffline(what, w, mediaUrl),
-        resolve: (text) => this.tabs.resolve(text),
-        searchEngineName: () => {
-          const cfg = this.search.get();
-          return cfg.engines.find((e) => e.keyword === cfg.defaultKeyword)?.name ?? 'the web';
-        },
-        profiles: () => this.profiles.list(),
-        extensionItems: (profileId, w, p) => this.extensions.getContextMenuItems(profileId, w, p),
-      });
+    const menuDeps: ContextMenuDeps = {
+      window: win,
+      openTab: (url, o) => this.tabs.newTab(url, o),
+      saveAs: (url, w) => this.downloads.saveAs(url, w),
+      saveOffline: (w, what, mediaUrl) => this.saveOffline(what, w, mediaUrl),
+      resolve: (text) => this.tabs.resolve(text),
+      searchEngineName: () => {
+        const cfg = this.search.get();
+        return cfg.engines.find((e) => e.keyword === cfg.defaultKeyword)?.name ?? 'the web';
+      },
+      profiles: () => this.profiles.list(),
+      extensionItems: (profileId, w, p) => this.extensions.getContextMenuItems(profileId, w, p),
+      pip: (w) => void this.pip(w),
+      reader: (tabId) => void this.toggleReader(tabId),
+    };
+    this.tabs.onContextMenu = (wc, params, ctx) => showTabContextMenu(wc, params, ctx, menuDeps);
+    const pageMenu = (wc: WebContents, params: ContextMenuParams, ctx: TabContext) => showTabContextMenu(wc, params, ctx, menuDeps);
     for (const v of [this.chrome, ...this.overlays]) {
       v.webContents.on('context-menu', (_e, params) => showUiContextMenu(v.webContents, params, win));
     }
@@ -212,6 +241,39 @@ export class Browser {
       this.offline.track(wc);
     };
 
+    // Split view's divider moved → the chrome UI moves its drag handle.
+    this.tabs.onSplitChanged = (x) => {
+      this.splitX = x;
+      this.sendLayout();
+    };
+
+    // Command palette + tab search (one floating view).
+    this.palette = new Palette(
+      win,
+      BRIDGE_PRELOAD,
+      (wc) => this.shortcuts.attach(wc),
+      () => this.tabs.activeWebContents?.focus(),
+    );
+
+    // Sidebar web panels: browse in the default profile (same logins as your tabs).
+    this.panels = new WebPanels({
+      win,
+      send,
+      session: () => this.profileSession(DEFAULT_PROFILE),
+      onWebContents: (wc) => {
+        this.shortcuts.attach(wc);
+        wc.on('context-menu', (_e, params) => pageMenu(wc, params, { tabId: -1, private: false, profileId: DEFAULT_PROFILE }));
+      },
+      openTab: (url) => {
+        this.closeOverlay();
+        this.tabs.newTab(url, { profileId: DEFAULT_PROFILE });
+      },
+      relayout: () => this.layout(),
+    });
+
+    // Sleeping tabs: every minute, unload background tabs unused for the chosen time.
+    this.sleepTimer = setInterval(() => this.tabs.sleepIdle(this.getPrefs().tabSleepMinutes), 60_000);
+
     mw.emit = send;
     win.on('resize', () => this.layout());
     // Last chance to snapshot the tabs while their webContents still exist.
@@ -220,6 +282,7 @@ export class Browser {
       this.closing = true;
     });
 
+    this.chrome.webContents.on('did-finish-load', () => this.sendLayout());
     this.chrome.webContents.once('did-finish-load', () => {
       const last = this.sessions.getLast();
       const restoring = this.getPrefs().startup === 'restore' && last.tabs.length > 0;
@@ -414,6 +477,184 @@ export class Browser {
     this.chrome.webContents.focus();
   }
 
+  /** Right-click on a tab in the strip: Chrome's tab menu (plus split view and sleep). */
+  showTabMenu(id: number): void {
+    const tabs = this.tabs;
+    const list = tabs.list();
+    const state = list.find((t) => t.id === id);
+    if (!state) return;
+    const sc = this.shortcuts;
+    const keys = (cmd: CommandId) => ({ accelerator: sc.accelFor(cmd), registerAccelerator: false });
+    const at = list.indexOf(state);
+    const active = list.find((t) => t.active);
+    const partner = tabs.splitPartner(id);
+    const groups = tabs.groupList().filter((g) => g.id !== state.group?.id);
+    const groupLabel = (name: string, color: string) => `${name || 'Unnamed group'} (${color})`;
+
+    const template: MenuItemConstructorOptions[] = [
+      { label: 'New tab to the right', click: () => tabs.newTab(undefined, { afterId: id, private: state.private, profileId: state.profileId }) },
+      state.pinned
+        ? { label: 'Add tab to group', enabled: false }
+        : {
+            label: 'Add tab to group',
+            submenu: [
+              { label: 'New group', ...keys('tab.group'), click: () => this.groupTab(id) },
+              ...(groups.length ? [{ type: 'separator' as const }] : []),
+              ...groups.map((g) => ({ label: groupLabel(g.name, g.color), click: () => tabs.addToGroup(id, g.id) })),
+            ],
+          },
+      ...(state.group ? [{ label: 'Remove from group', click: () => tabs.removeFromGroup(id) }] : []),
+      { type: 'separator' },
+      { label: 'Reload', ...keys('nav.reload'), click: () => tabs.reload(id) },
+      { label: 'Duplicate', ...keys('tab.duplicate'), click: () => tabs.duplicate(id) },
+      { label: state.pinned ? 'Unpin' : 'Pin', ...keys('tab.pin'), click: () => tabs.setPinned(id, !state.pinned) },
+      { label: state.muted ? 'Unmute site' : 'Mute site', ...keys('tab.mute'), click: () => tabs.setMuted(id, !state.muted) },
+      partner != null
+        ? { label: 'Exit split view', ...keys('tab.split'), click: () => tabs.unsplit() }
+        : active && active.id !== id
+          ? { label: 'Open in split view with current tab', click: () => tabs.splitWith(active.id, id) }
+          : { label: 'Open in split view', ...keys('tab.split'), click: () => tabs.toggleSplit() },
+      { label: 'Put to sleep', ...keys('tab.sleep'), enabled: !state.active && !state.sleeping && partner == null, click: () => tabs.sleep(id) },
+      { type: 'separator' },
+      { label: 'Close', ...keys('tab.close'), click: () => tabs.closeTab(id) },
+      { label: 'Close other tabs', enabled: list.some((t) => t.id !== id && !t.pinned), click: () => tabs.closeOthers(id) },
+      { label: 'Close tabs to the right', enabled: list.slice(at + 1).some((t) => !t.pinned), click: () => tabs.closeToRight(id) },
+      { type: 'separator' },
+      { label: 'Reopen closed tab', ...keys('tab.reopenClosed'), enabled: tabs.canReopen, click: () => tabs.reopenClosed() },
+    ];
+    Menu.buildFromTemplate(template).popup({ window: this.mw.win });
+  }
+
+  /** Put a tab in a new group and let the user name it straight away (Chrome does this). */
+  groupTab(id = this.tabs.list().find((t) => t.active)?.id): void {
+    if (id == null) return;
+    const groupId = this.tabs.newGroup(id);
+    if (groupId) this.editGroupName(groupId);
+  }
+
+  /** Put the group's chip into rename mode (the chrome UI needs keyboard focus for that). */
+  private editGroupName(groupId: string): void {
+    this.closeOverlay(); // also focuses the chrome UI
+    this.chrome.webContents.send(Event.TabGroupEdit, groupId);
+  }
+
+  /** Right-click on a group's chip. */
+  showGroupMenu(groupId: string): void {
+    const g = this.tabs.groupList().find((x) => x.id === groupId);
+    if (!g) return;
+    const tabs = this.tabs;
+    Menu.buildFromTemplate([
+      { label: 'New tab in group', click: () => tabs.newTabInGroup(groupId) },
+      { label: 'Rename group…', click: () => this.editGroupName(groupId) },
+      {
+        label: 'Colour',
+        submenu: Object.keys(GROUP_COLORS).map((c) => ({
+          label: c[0].toUpperCase() + c.slice(1),
+          type: 'radio' as const,
+          checked: g.color === c,
+          click: () => tabs.updateGroup(groupId, { color: c }),
+        })),
+      },
+      { label: g.collapsed ? 'Expand group' : 'Collapse group', click: () => tabs.toggleGroup(groupId) },
+      { type: 'separator' },
+      { label: 'Ungroup', click: () => tabs.ungroup(groupId) },
+      { label: 'Close group', click: () => tabs.closeGroup(groupId) },
+    ]).popup({ window: this.mw.win });
+  }
+
+  // --- Reader view + picture-in-picture --------------------------------------
+
+  /** Reader view on/off for a tab (default: the active one). */
+  async toggleReader(tabId?: number): Promise<void> {
+    const id = tabId ?? this.tabs.list().find((t) => t.active)?.id;
+    const wc = id == null ? undefined : this.tabs.webContentsFor(id);
+    if (id == null || !wc || wc.isDestroyed()) return;
+    const source = this.tabs.readerSource(id);
+    if (source) {
+      // Leave: Back if the article is right behind us (keeps its scroll position), else load it.
+      const nav = wc.navigationHistory;
+      const prev = nav.canGoBack() ? nav.getEntryAtIndex(nav.getActiveIndex() - 1) : null;
+      if (prev?.url === source) nav.goBack();
+      else void wc.loadURL(source).catch(() => {});
+      return;
+    }
+    const page = wc.getURL();
+    if (!/^https?:/i.test(page)) return this.notice('Reader view works on web pages');
+    try {
+      const article = await extractArticle(wc);
+      const url = article && readerUrl(article, page);
+      if (!article) return this.notice('No article found on this page for Reader view');
+      if (!url) return this.notice('This article is too long for Reader view');
+      if (wc.isDestroyed() || wc.getURL() !== page) return; // the user moved on meanwhile
+      this.tabs.showReader(id, url, page);
+    } catch (e) {
+      console.warn('[bro] reader view failed:', e);
+      this.notice('Reader view couldn’t read this page');
+    }
+  }
+
+  /** Float the page's video (or bring it back). */
+  async pip(wc = this.tabs.activeWebContents): Promise<void> {
+    if (!wc || wc.isDestroyed()) return;
+    const msg = await togglePip(wc).catch(() => 'Picture-in-picture failed');
+    if (msg) this.notice(msg);
+  }
+
+  /** A short message in the toolbar (e.g. "No video on this page"). */
+  notice(text: string): void {
+    this.chrome.webContents.send(Event.Notice, text);
+  }
+
+  // --- Command palette / tab search ---------------------------------------------
+
+  showPalette(mode: PaletteMode): void {
+    this.palette.toggle(mode);
+  }
+
+  paletteData(): PaletteData {
+    const lib = this.library;
+    return {
+      mode: 'all',
+      tabs: this.tabs.list(),
+      closed: this.tabs.closedTabs(),
+      commands: COMMANDS.filter((c) => c.id !== 'app.palette').map((c) => ({
+        id: c.id,
+        label: c.label,
+        keys: this.shortcuts.accelFor(c.id) ?? '',
+      })),
+      bookmarks: lib.getBookmarks().map((b) => ({ url: b.url, title: b.title })),
+      history: lib.getHistory().slice(0, 400).map((h) => ({ url: h.url, title: h.title })),
+    };
+  }
+
+  // --- Sidebar web panels -----------------------------------------------------------
+
+  /** Dock the active tab's site in the sidebar. */
+  addPanel(): void {
+    const info = this.tabs.activeInfo();
+    if (!info || !/^https?:/i.test(info.url)) return this.notice('Open a website first, then add it to the sidebar');
+    if (!this.getPrefs().sidebar) this.setPrefs({ sidebar: true });
+    this.panels.add(info.url, info.title);
+  }
+
+  showPanelMenu(id: string): void {
+    const p = this.panels.list().find((x) => x.id === id);
+    if (!p) return;
+    Menu.buildFromTemplate([
+      { label: p.title, enabled: false },
+      { type: 'separator' },
+      { label: 'Reload', click: () => this.panels.reload(id) },
+      { label: 'Back to home page', click: () => this.panels.home(id) },
+      { label: 'Open in a tab', click: () => this.tabs.newTab(p.url, { profileId: DEFAULT_PROFILE }) },
+      { type: 'separator' },
+      { label: 'Move up', click: () => this.panels.shift(id, -1) },
+      { label: 'Move down', click: () => this.panels.shift(id, 1) },
+      { label: 'Remove from sidebar', click: () => this.panels.remove(id) },
+      { type: 'separator' },
+      { label: 'Hide sidebar', click: () => this.setPrefs({ sidebar: false }) },
+    ]).popup({ window: this.mw.win });
+  }
+
   /** Bookmark (or un-bookmark) the active tab — used by Ctrl/Cmd+D. */
   bookmarkActiveTab(): void {
     const info = this.tabs.activeInfo();
@@ -565,7 +806,13 @@ export class Browser {
     if (typeof p.videoQuality === 'number' && VIDEO_QUALITIES.some(([q]) => q === p.videoQuality)) next.videoQuality = p.videoQuality;
     if (typeof p.videoSubtitles === 'boolean') next.videoSubtitles = p.videoSubtitles;
     if (typeof p.screenshotGuard === 'boolean') next.screenshotGuard = p.screenshotGuard;
+    if (typeof p.verticalTabs === 'boolean') next.verticalTabs = p.verticalTabs;
+    if (typeof p.sidebar === 'boolean') next.sidebar = p.sidebar;
+    if (typeof p.tabSleepMinutes === 'number' && SLEEP_CHOICES.includes(p.tabSleepMinutes)) next.tabSleepMinutes = p.tabSleepMinutes;
+    const relayout = next.verticalTabs !== this.getPrefs().verticalTabs || next.sidebar !== this.getPrefs().sidebar;
+    if (!next.sidebar) this.panels.close();
     this.prefs.set(next);
+    if (relayout) this.layout();
     this.send(Event.PrefsChanged, next);
     this.screenshotGuard.setEnabled(next.screenshotGuard); // Linux screenshot guard on/off
     this.downloads.schedule(); // a higher limit starts queued downloads right away
@@ -602,16 +849,37 @@ export class Browser {
 
   // --- Layout --------------------------------------------------------------
 
+  /**
+   * The area tabs (and Settings/Library) get: below the top bar, right of the vertical
+   * tabs column, left of the sidebar rail and any open web panel.
+   */
   private tabRegion() {
     const [w, h] = this.mw.win.getContentSize();
-    return { x: 0, y: CHROME_H, width: w, height: Math.max(0, h - CHROME_H) };
+    const prefs = this.getPrefs();
+    const left = prefs.verticalTabs ? VTABS_W : 0;
+    const rail = prefs.sidebar ? RAIL_W : 0;
+    const panel = prefs.sidebar && this.panels?.isOpen ? Math.min(PANEL_W, Math.max(0, w - left - rail - 320)) : 0;
+    return { x: left, y: CHROME_H, width: Math.max(0, w - left - rail - panel), height: Math.max(0, h - CHROME_H) };
   }
 
   private layout(): void {
-    const [w] = this.mw.win.getContentSize();
-    this.chrome.setBounds({ x: 0, y: 0, width: w, height: CHROME_H });
+    const [w, h] = this.mw.win.getContentSize();
+    // The chrome UI fills the window *under* every other view: the top bar, the vertical
+    // tabs column, the sidebar rail and the split-view divider are the parts left uncovered.
+    this.chrome.setBounds({ x: 0, y: 0, width: w, height: h });
+    const r = this.tabRegion();
     this.tabs.layout();
-    if (this.open) this.open.setBounds(this.tabRegion());
+    if (this.open) this.open.setBounds(r);
+    const panelW = w - (this.getPrefs().sidebar ? RAIL_W : 0) - (r.x + r.width);
+    this.panels?.layout(panelW > 0 ? { x: r.x + r.width, y: CHROME_H, width: panelW, height: r.height } : null);
+    this.palette?.place();
+    this.sendLayout();
+  }
+
+  private sendLayout(): void {
+    const p = this.getPrefs();
+    const state: LayoutState = { verticalTabs: p.verticalTabs, sidebar: p.sidebar, splitX: this.splitX };
+    if (!this.chrome.webContents.isDestroyed()) this.chrome.webContents.send(Event.Layout, state);
   }
 
   private send(channel: string, payload: unknown): void {
@@ -634,6 +902,8 @@ export class Browser {
     this.offline.flush();
     this.cleanShare.dispose();
     this.screenshotGuard.dispose();
+    clearInterval(this.sleepTimer);
+    this.panels.dispose();
     this.shortcuts.dispose();
   }
 }

@@ -46,6 +46,29 @@ export function registerIpc(mw: MainWindow, browser: Browser): void {
   ipcMain.on(Channel.TabNew, (_e, url?: string) => tabs.newTab(url));
   ipcMain.on(Channel.TabClose, (_e, id: number) => tabs.closeTab(id));
   ipcMain.on(Channel.TabActivate, (_e, id: number) => tabs.activate(id));
+  ipcMain.on(Channel.TabMenu, (_e, id: number) => browser.showTabMenu(id));
+  ipcMain.on(Channel.TabMute, (_e, p: { id: number; muted: boolean }) => {
+    tabs.setMuted(Number(p?.id), !!p?.muted);
+  });
+  ipcMain.on(Channel.TabMove, (_e, p: { id: number; toIndex: number }) => tabs.move(Number(p?.id), Number(p?.toIndex)));
+  ipcMain.on(Channel.TabGroupMenu, (_e, id: string) => browser.showGroupMenu(String(id)));
+  ipcMain.on(Channel.TabGroupToggle, (_e, id: string) => tabs.toggleGroup(String(id)));
+  ipcMain.on(Channel.TabGroupRename, (_e, p: { id: string; name: string }) =>
+    tabs.updateGroup(String(p?.id), { name: String(p?.name ?? '') }),
+  );
+  ipcMain.on(Channel.SplitRatio, (_e, x: number) => {
+    if (Number.isFinite(x)) tabs.setSplitX(Number(x));
+  });
+
+  // Command palette / tab search.
+  ipcMain.handle(Channel.PaletteData, () => browser.paletteData());
+  ipcMain.on(Channel.PaletteClose, () => browser.palette.hide());
+
+  // Sidebar web panels.
+  ipcMain.handle(Channel.GetPanels, () => browser.panels.state());
+  ipcMain.on(Channel.PanelToggle, (_e, id: string) => browser.panels.toggle(String(id)));
+  ipcMain.on(Channel.PanelMenu, (_e, id: string) => browser.showPanelMenu(String(id)));
+  ipcMain.on(Channel.PanelAdd, () => browser.addPanel());
   ipcMain.on(Channel.TabNavigate, (_e, p: NavigatePayload) => tabs.navigate(p.input, p.id));
   ipcMain.on(Channel.TabBack, (_e, id?: number) => tabs.back(id));
   ipcMain.on(Channel.TabForward, (_e, id?: number) => tabs.forward(id));

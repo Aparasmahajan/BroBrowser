@@ -5,6 +5,10 @@ export const OPACITY_MIN = 0.2; // never let the user fade the window fully away
 export const OPACITY_MAX = 1.0;
 export const OPACITY_STEP = 0.05;
 export const CHROME_H = 84; // height of the top chrome (tab strip + toolbar)
+// Side columns the chrome UI draws (keep in sync with styles.css: --vtabs-w, --rail-w).
+export const VTABS_W = 240; // vertical tabs column (left)
+export const RAIL_W = 44;   // sidebar panel icons (right)
+export const PANEL_W = 420; // an open web panel, between the tabs and the rail
 
 /**
  * Owns the single top-level BrowserWindow plus the two signature features:

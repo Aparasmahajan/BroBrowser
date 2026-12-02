@@ -69,6 +69,13 @@ export const COMMANDS = [
   { id: 'tab.goto7', label: 'Go to tab 7', group: 'tabs', keys: ['CommandOrControl+7'] },
   { id: 'tab.goto8', label: 'Go to tab 8', group: 'tabs', keys: ['CommandOrControl+8'] },
   { id: 'tab.gotoLast', label: 'Go to last tab', group: 'tabs', keys: ['CommandOrControl+9'] },
+  { id: 'tab.search', label: 'Search open tabs', group: 'tabs', keys: ['CommandOrControl+Shift+A'] },
+  { id: 'tab.pin', label: 'Pin / unpin tab', group: 'tabs', keys: ['CommandOrControl+Alt+K'] },
+  { id: 'tab.mute', label: 'Mute / unmute tab', group: 'tabs', keys: ['CommandOrControl+Alt+M'] },
+  { id: 'tab.group', label: 'Add tab to a new group', group: 'tabs', keys: ['CommandOrControl+Alt+G'] },
+  { id: 'tab.split', label: 'Split view: show two tabs side by side', group: 'tabs', keys: ['CommandOrControl+Alt+S'] },
+  { id: 'tab.sleep', label: 'Put background tabs to sleep now (free memory)', group: 'tabs', keys: [] },
+  { id: 'tab.verticalTabs', label: 'Vertical tabs on / off', group: 'tabs', keys: ['CommandOrControl+Alt+V'] },
 
   // --- Navigation ----------------------------------------------------------
   { id: 'nav.back', label: 'Back', group: 'navigation', keys: ['Alt+Left'] },
@@ -90,6 +97,8 @@ export const COMMANDS = [
   { id: 'page.viewSource', label: 'View page source', group: 'page', keys: ['CommandOrControl+U'] },
   { id: 'page.devtools', label: 'Developer tools', group: 'page', keys: ['F12', 'CommandOrControl+Shift+I'] },
   { id: 'page.saveOffline', label: 'Save page + video for offline', group: 'page', keys: ['CommandOrControl+S'] },
+  { id: 'page.reader', label: 'Reader view', group: 'page', keys: ['F9', 'CommandOrControl+Alt+R'] },
+  { id: 'page.pip', label: 'Picture-in-picture (float the video)', group: 'page', keys: ['CommandOrControl+Alt+P'] },
 
   // --- App -----------------------------------------------------------------
   { id: 'app.bookmark', label: 'Bookmark this page', group: 'app', keys: ['CommandOrControl+D'] },
@@ -99,6 +108,8 @@ export const COMMANDS = [
   { id: 'app.offline', label: 'Offline videos (opens in a tab)', group: 'app', keys: ['CommandOrControl+Shift+J'] },
   { id: 'app.saveSession', label: 'Save all tabs as a session', group: 'app', keys: ['CommandOrControl+Shift+D'] },
   { id: 'app.settings', label: 'Settings', group: 'app', keys: ['CommandOrControl+,'] },
+  { id: 'app.palette', label: 'Command palette: search commands, tabs, bookmarks, history', group: 'app', keys: ['CommandOrControl+Shift+P', 'F2'] },
+  { id: 'app.sidebar', label: 'Sidebar web panels on / off', group: 'app', keys: ['CommandOrControl+Alt+E'] },
 ] as const satisfies readonly CommandDef[];
 
 export type CommandId = (typeof COMMANDS)[number]['id'];

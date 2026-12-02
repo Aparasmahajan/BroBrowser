@@ -23,6 +23,23 @@ export const Channel = {
   TabNew: 'tab:new',           // payload: string | undefined (url)
   TabClose: 'tab:close',       // payload: number (id)
   TabActivate: 'tab:activate', // payload: number (id)
+  TabMenu: 'tab:menu',         // payload: number (id) — right-click on a tab in the strip
+  TabMute: 'tab:mute',         // payload: { id, muted } — the tab's speaker icon was clicked
+  TabMove: 'tab:move',         // payload: { id, toIndex } — tab dragged to a new place in the strip
+  TabGroupMenu: 'tab:group-menu',     // payload: string (group id) — right-click on a group chip
+  TabGroupToggle: 'tab:group-toggle', // payload: string (group id) — collapse / expand
+  TabGroupRename: 'tab:group-rename', // payload: { id, name }
+  SplitRatio: 'tab:split-ratio',      // payload: number — split-view divider dragged to this window x (px)
+
+  // Command palette / tab search (Ctrl+Shift+P / Ctrl+Shift+A).
+  PaletteData: 'pal:data',     // invoke → PaletteData
+  PaletteClose: 'pal:close',
+
+  // Sidebar web panels (WhatsApp, ChatGPT… docked at the side).
+  GetPanels: 'panel:list',     // invoke → PanelsState
+  PanelToggle: 'panel:toggle', // payload: string (panel id) — open it, or close it if it's open
+  PanelMenu: 'panel:menu',     // payload: string (panel id) — right-click on a panel icon
+  PanelAdd: 'panel:add',       // add the active tab's site as a panel
   TabNavigate: 'tab:navigate', // payload: { id?: number; input: string }
   TabBack: 'tab:back',         // payload: number | undefined (id, default active)
   TabForward: 'tab:forward',
@@ -125,6 +142,11 @@ export const Event = {
   MaximizedChanged: 'evt:maximized-changed',
   TabsChanged: 'evt:tabs-changed',       // payload: TabState[]
   FocusOmnibox: 'evt:focus-omnibox',     // tell the chrome UI to focus the address bar
+  PaletteOpen: 'evt:palette-open',       // payload: PaletteMode — (re)open the palette in this mode
+  PanelsChanged: 'evt:panels',           // payload: PanelsState
+  TabGroupEdit: 'evt:group-edit',        // payload: string (group id) — start renaming its chip
+  Layout: 'evt:layout',                  // payload: LayoutState — sizes the chrome UI must leave free
+  Notice: 'evt:notice',                  // payload: string — a short message shown in the toolbar
   AdblockStatsChanged: 'evt:adblock-stats', // payload: AdblockStats
   BookmarksChanged: 'evt:bookmarks',     // payload: Bookmark[]
   HistoryChanged: 'evt:history',         // payload: HistoryEntry[]
@@ -252,6 +274,66 @@ export interface SessionTab {
   title: string;
   favicon?: string;
   profileId?: string; // missing = the default profile
+  pinned?: boolean;
+  group?: TabGroupInfo;
+}
+
+/** Chrome-style tab group colours (name → swatch). */
+export const GROUP_COLORS: Record<string, string> = {
+  blue: '#1a73e8',
+  red: '#d93025',
+  yellow: '#f9ab00',
+  green: '#188038',
+  pink: '#d01884',
+  purple: '#9334e6',
+  cyan: '#007b83',
+  orange: '#fa903e',
+  grey: '#5f6368',
+};
+
+export interface TabGroupInfo {
+  id: string;
+  name: string;      // '' = just a colour dot, like Chrome
+  color: string;     // a GROUP_COLORS key
+  collapsed: boolean;
+}
+
+/** One docked site in the sidebar (Opera/Vivaldi web panels). */
+export interface WebPanel {
+  id: string;
+  url: string;
+  title: string;
+}
+
+export interface PanelsState {
+  panels: WebPanel[];
+  open: string | null; // id of the panel showing, if any
+}
+
+/** Geometry the chrome UI must leave for the views main lays over it. */
+export interface LayoutState {
+  verticalTabs: boolean;
+  sidebar: boolean;
+  /** Split view: where the divider sits, in chrome-view pixels (null = no split showing). */
+  splitX: number | null;
+}
+
+export type PaletteMode = 'all' | 'tabs';
+
+export interface PaletteCommand {
+  id: CommandId;
+  label: string;
+  keys: string;   // first live key, '' if none
+}
+
+/** Everything the palette searches, fetched each time it opens. */
+export interface PaletteData {
+  mode: PaletteMode;
+  tabs: TabState[];
+  closed: { url: string; title: string }[];
+  commands: PaletteCommand[];
+  bookmarks: { url: string; title: string }[];
+  history: { url: string; title: string }[];
 }
 
 export interface SavedSession {
@@ -271,6 +353,9 @@ export interface Prefs {
   videoQuality: number;          // offline videos: max height (360/480/720/1080), 0 = best, -1 = audio only
   videoSubtitles: boolean;       // offline videos: also save English subtitles
   screenshotGuard: boolean;      // Linux: hide Bro while a screenshot tool grabs the screen (default off)
+  verticalTabs: boolean;         // tabs in a column on the left (Edge / Vivaldi)
+  sidebar: boolean;              // web-panel rail on the right (Opera / Vivaldi)
+  tabSleepMinutes: number;       // put background tabs to sleep after this long unused, 0 = never (Edge)
 }
 
 export interface AdblockStats {
@@ -316,6 +401,12 @@ export interface TabState {
   profileId: string;  // profile the tab belongs to (ignored for private tabs)
   partition: string;  // Electron partition of its session ('' = default) — for the extension toolbar
   hasVideo: boolean;  // a video or stream was seen on this page (lights up "Save for offline")
+  pinned: boolean;    // small, kept at the left, survives "Close other tabs"
+  group?: TabGroupInfo;
+  split?: 'left' | 'right'; // one half of the split view
+  audible: boolean;   // playing sound right now
+  muted: boolean;
+  reader: boolean;    // showing the reader view of `url`
 }
 
 export interface NavigatePayload {
@@ -339,6 +430,21 @@ export interface BroApi {
 
   newTab(url?: string): void;
   closeTab(id: number): void;
+  showTabMenu(id: number): void;
+  moveTab(id: number, toIndex: number): void;
+  muteTab(id: number, muted: boolean): void;
+  showGroupMenu(id: string): void;
+  toggleGroup(id: string): void;
+  renameGroup(id: string, name: string): void;
+  setSplitRatio(ratio: number): void;
+
+  getPaletteData(): Promise<PaletteData>;
+  closePalette(): void;
+
+  getPanels(): Promise<PanelsState>;
+  togglePanel(id: string): void;
+  showPanelMenu(id: string): void;
+  addPanel(): void;
   activateTab(id: number): void;
   navigate(input: string, id?: number): void;
   goBack(id?: number): void;
@@ -425,6 +531,11 @@ export interface BroApi {
   onMaximizedChanged(cb: (maximized: boolean) => void): () => void;
   onTabsChanged(cb: (tabs: TabState[]) => void): () => void;
   onFocusOmnibox(cb: () => void): () => void;
+  onPaletteOpen(cb: (mode: PaletteMode) => void): () => void;
+  onPanelsChanged(cb: (s: PanelsState) => void): () => void;
+  onGroupEdit(cb: (id: string) => void): () => void;
+  onLayout(cb: (s: LayoutState) => void): () => void;
+  onNotice(cb: (text: string) => void): () => void;
   onAdblockStatsChanged(cb: (stats: AdblockStats) => void): () => void;
   onBookmarksChanged(cb: (bookmarks: Bookmark[]) => void): () => void;
   onHistoryChanged(cb: (history: HistoryEntry[]) => void): () => void;

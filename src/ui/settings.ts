@@ -254,6 +254,12 @@ function renderPrefs(p: Prefs): void {
   $<HTMLSelectElement>('vid-quality').value = String(p.videoQuality);
   $('vid-subs').setAttribute('aria-checked', String(p.videoSubtitles));
   $('vid-subs-text').textContent = p.videoSubtitles ? 'ON' : 'OFF';
+  // Tabs and sidebar.
+  $('vtabs-pill').setAttribute('aria-checked', String(p.verticalTabs));
+  $('vtabs-text').textContent = p.verticalTabs ? 'ON' : 'OFF';
+  $('sidebar-pill').setAttribute('aria-checked', String(p.sidebar));
+  $('sidebar-text').textContent = p.sidebar ? 'ON' : 'OFF';
+  $<HTMLSelectElement>('tab-sleep').value = String(p.tabSleepMinutes);
   // Linux screenshot guard (the row only shows on Linux).
   $('shot-guard-row').hidden = !isLinux;
   $('shot-guard-pill').setAttribute('aria-checked', String(p.screenshotGuard));
@@ -262,6 +268,13 @@ function renderPrefs(p: Prefs): void {
     ? 'On — Bro hides itself while a screenshot tool is capturing'
     : 'Off — screenshot tools capture Bro like any window';
 }
+$('vtabs-pill').addEventListener('click', () =>
+  bro.setPrefs({ verticalTabs: $('vtabs-pill').getAttribute('aria-checked') !== 'true' }),
+);
+$('sidebar-pill').addEventListener('click', () =>
+  bro.setPrefs({ sidebar: $('sidebar-pill').getAttribute('aria-checked') !== 'true' }),
+);
+$('tab-sleep').addEventListener('change', () => bro.setPrefs({ tabSleepMinutes: Number($<HTMLSelectElement>('tab-sleep').value) }));
 $('shot-guard-pill').addEventListener('click', () =>
   bro.setPrefs({ screenshotGuard: $('shot-guard-pill').getAttribute('aria-checked') !== 'true' }),
 );
