@@ -17,6 +17,7 @@ export function commandHandlers(mw: MainWindow, browser: Browser): Record<Comman
     'stealth.opacityReset': () => mw.setOpacity(1.0),
     'stealth.toggleOverlay': () => mw.toggleOverlayMode(),
     'stealth.bossKey': () => mw.toggleHidden(),
+    'stealth.cleanShare': () => browser.cleanShare.toggle(),
     'stealth.toggleSettings': () => browser.toggleSettings(),
 
     'tab.new': () => {
