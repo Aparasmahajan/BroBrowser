@@ -181,6 +181,7 @@ function groupChip(g: TabGroupInfo, members: number): HTMLElement {
     e.preventDefault();
     bro.showGroupMenu(g.id);
   });
+  makeDraggable(chip, { group: g.id }); // drag the chip = take the whole group along
   return chip;
 }
 
@@ -216,44 +217,107 @@ function editGroup(id: string): void {
 }
 bro.onGroupEdit((id) => editGroup(id));
 
-// --- Drag tabs to reorder (into/out of groups and the pinned block too) ------
-let dragId: number | null = null;
-let dragFrom = -1;
-function makeDraggable(el: HTMLElement, id: number, index: number, vertical: boolean): void {
-  el.draggable = true;
-  el.addEventListener('dragstart', (e) => {
-    dragId = id;
-    dragFrom = index;
-    el.classList.add('dragging');
-    e.dataTransfer?.setData('text/plain', String(id));
-    if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
-  });
-  el.addEventListener('dragend', () => {
-    dragId = null;
-    el.classList.remove('dragging');
-  });
-  const before = (e: DragEvent) => {
+// --- Drag tabs (Chrome): reorder, pull out into a window, drop on another window ----
+// Pressing a tab (or a group's chip) and moving starts a drag; from then on the main
+// process follows the pointer: along the strip the tab moves with it, out of the strip a
+// window carrying it follows the pointer, and over another window's strip it joins that
+// window. This page only reports the start, the release and Escape (it keeps the pointer
+// captured, so the release arrives even outside the window).
+const DRAG_START_PX = 5;
+let press: { id?: number; group?: string; x: number; y: number; offX: number; offY: number; pointer: number } | null = null;
+let tabDragging = false;
+/** The click that follows a drag's release must not activate / collapse anything. */
+let swallowClick = false;
+
+function makeDraggable(el: HTMLElement, what: { id?: number; group?: string }): void {
+  el.draggable = false;
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || tabDragging) return;
     const r = el.getBoundingClientRect();
-    return vertical ? e.clientY < r.top + r.height / 2 : e.clientX < r.left + r.width / 2;
-  };
-  el.addEventListener('dragover', (e) => {
-    if (dragId == null || dragId === id) return;
-    e.preventDefault();
-    const b = before(e);
-    el.classList.toggle('drop-before', b);
-    el.classList.toggle('drop-after', !b);
-  });
-  el.addEventListener('dragleave', () => el.classList.remove('drop-before', 'drop-after'));
-  el.addEventListener('drop', (e) => {
-    el.classList.remove('drop-before', 'drop-after');
-    if (dragId == null || dragId === id) return;
-    e.preventDefault();
-    let to = before(e) ? index : index + 1;
-    if (dragFrom < to) to -= 1; // the dragged tab leaves its old place first
-    bro.moveTab(dragId, to);
-    dragId = null;
+    press = { ...what, x: e.clientX, y: e.clientY, offX: e.clientX - r.left, offY: e.clientY - r.top, pointer: e.pointerId };
   });
 }
+
+function endTabDrag(cancel: boolean): void {
+  if (!tabDragging) return;
+  tabDragging = false;
+  document.body.classList.remove('tab-dragging');
+  if (cancel) bro.tabDragCancel();
+  else bro.tabDragEnd();
+}
+
+document.addEventListener('pointermove', (e) => {
+  if (!press || tabDragging || e.pointerId !== press.pointer) return;
+  if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < DRAG_START_PX) return;
+  tabDragging = true;
+  swallowClick = true;
+  document.body.classList.add('tab-dragging');
+  try {
+    document.documentElement.setPointerCapture(e.pointerId);
+  } catch {
+    /* pointer already gone */
+  }
+  bro.tabDragStart({ id: press.id, group: press.group, clientX: press.x, clientY: press.y, offX: press.offX, offY: press.offY });
+});
+document.addEventListener('pointerup', () => {
+  press = null;
+  endTabDrag(false);
+  setTimeout(() => (swallowClick = false), 0);
+});
+document.addEventListener('pointercancel', () => {
+  press = null;
+  endTabDrag(false);
+});
+document.documentElement.addEventListener('lostpointercapture', () => endTabDrag(false));
+window.addEventListener('blur', () => {
+  // Another app took over mid-press: never leave a drag running.
+  if (!tabDragging) press = null;
+});
+document.addEventListener(
+  'keydown',
+  (e) => {
+    if (e.key === 'Escape' && tabDragging) {
+      e.preventDefault();
+      e.stopPropagation();
+      press = null;
+      endTabDrag(true);
+    }
+  },
+  true,
+);
+document.addEventListener(
+  'click',
+  (e) => {
+    if (!swallowClick) return;
+    swallowClick = false;
+    e.stopPropagation();
+    e.preventDefault();
+  },
+  true,
+);
+
+/**
+ * Where tab `id` belongs if dropped at (x, y) in this window — the index for moving it within
+ * this strip, or for inserting it here when it comes from another window. Main calls this.
+ */
+(window as unknown as { broDropIndex: (x: number, y: number, id: number) => number }).broDropIndex = (x, y, id) => {
+  const from = lastTabs.findIndex((t) => t.id === id);
+  const els = [...document.querySelectorAll<HTMLElement>('.tab[data-index]')].filter((el) => el.offsetParent !== null);
+  for (const el of els) {
+    if (Number(el.dataset.id) === id) continue;
+    const r = el.getBoundingClientRect();
+    const before = el.closest('#vtabs-list')
+      ? y < r.top + r.height / 2
+      : el.closest('#vtabs-pinned')
+        ? y < r.top || (y <= r.bottom && x < r.left + r.width / 2)
+        : x < r.left + r.width / 2;
+    if (before) {
+      const i = Number(el.dataset.index);
+      return from !== -1 && from < i ? i - 1 : i;
+    }
+  }
+  return from === -1 ? lastTabs.length : lastTabs.length - 1;
+};
 
 function render(tabs: TabState[]): void {
   lastTabs = tabs;
@@ -301,6 +365,7 @@ function render(tabs: TabState[]): void {
     if (t.favicon) {
       const img = document.createElement('img');
       img.className = 'favicon';
+      img.draggable = false;
       img.src = t.favicon;
       img.onerror = () => img.replaceWith(placeholder(t));
       tab.appendChild(img);
@@ -355,7 +420,9 @@ function render(tabs: TabState[]): void {
         bro.closeTab(t.id);
       }
     });
-    makeDraggable(tab, t.id, index, vertical);
+    tab.dataset.id = String(t.id);
+    tab.dataset.index = String(index);
+    makeDraggable(tab, { id: t.id });
     (t.pinned ? pinnedBox : strip).appendChild(tab);
   });
 

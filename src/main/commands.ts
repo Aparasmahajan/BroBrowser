@@ -1,4 +1,3 @@
-import type { MainWindow } from './window';
 import type { Browser } from './browser';
 import { OPACITY_STEP } from './window';
 import type { CommandId } from '../shared/shortcuts';
@@ -8,15 +7,16 @@ import type { CommandId } from '../shared/shortcuts';
  * shared/shortcuts.ts. The Record type makes the compiler insist that each
  * registered command has a handler.
  */
-export function commandHandlers(mw: MainWindow, browser: Browser): Record<CommandId, () => void> {
+export function commandHandlers(browser: Browser): Record<CommandId, () => void> {
   const tabs = () => browser.tabs;
+  const mw = () => browser.mw; // the window in use
   return {
-    'stealth.toggleCapture': () => mw.toggleCaptureHidden(),
-    'stealth.opacityUp': () => mw.nudgeOpacity(+OPACITY_STEP),
-    'stealth.opacityDown': () => mw.nudgeOpacity(-OPACITY_STEP),
-    'stealth.opacityReset': () => mw.setOpacity(1.0),
-    'stealth.toggleOverlay': () => mw.toggleOverlayMode(),
-    'stealth.bossKey': () => mw.toggleHidden(),
+    'stealth.toggleCapture': () => browser.toggleCaptureHidden(),
+    'stealth.opacityUp': () => mw().nudgeOpacity(+OPACITY_STEP),
+    'stealth.opacityDown': () => mw().nudgeOpacity(-OPACITY_STEP),
+    'stealth.opacityReset': () => mw().setOpacity(1.0),
+    'stealth.toggleOverlay': () => mw().toggleOverlayMode(),
+    'stealth.bossKey': () => browser.toggleHiddenAll(),
     'stealth.cleanShare': () => browser.cleanShare.toggle(),
     'stealth.toggleSettings': () => browser.toggleSettings(),
 
@@ -24,6 +24,7 @@ export function commandHandlers(mw: MainWindow, browser: Browser): Record<Comman
       tabs().newTab();
       browser.focusOmnibox(); // start typing straight away, like Chrome
     },
+    'tab.newWindow': () => browser.newWindow(),
     'tab.newPrivate': () => {
       tabs().newTab(undefined, { private: true });
       browser.focusOmnibox();
@@ -72,7 +73,7 @@ export function commandHandlers(mw: MainWindow, browser: Browser): Record<Comman
     'page.zoomIn': () => tabs().zoom(+1),
     'page.zoomOut': () => tabs().zoom(-1),
     'page.zoomReset': () => tabs().zoom(0),
-    'page.fullscreen': () => mw.toggleFullScreen(),
+    'page.fullscreen': () => mw().toggleFullScreen(),
     'page.print': () => tabs().activeWebContents?.print(),
     'page.viewSource': () => tabs().viewSource(),
     'page.devtools': () => tabs().activeWebContents?.toggleDevTools(),

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { WebContentsView, shell, type BrowserWindow, type Session, type WebContents } from 'electron';
 import { JsonStore } from './store';
-import { Event, type PanelsState, type WebPanel } from '../shared/ipc-contract';
+import { type PanelsState, type WebPanel } from '../shared/ipc-contract';
 
 /**
  * Sidebar web panels (Opera / Vivaldi): sites docked at the right edge — chat,
@@ -18,21 +18,26 @@ const DEFAULT_PANELS: WebPanel[] = [
 ];
 
 export interface PanelHost {
-  win: BrowserWindow;
-  send(channel: string, payload: unknown): void;
+  /** The window in use: opening a panel there moves the panel pages into it. */
+  win(): BrowserWindow;
   /** Session panels browse in (the default profile's: same logins as your tabs). */
   session(): Session;
   /** Each panel's webContents (keyboard shortcuts, right-click menu). */
   onWebContents(wc: WebContents): void;
   openTab(url: string): void;
-  /** Open/close changed the space left for tabs. */
-  relayout(): void;
+  /** Open/close changed the space left for tabs, or the list changed: lay out + tell each window. */
+  changed(): void;
 }
 
 export class WebPanels {
   private readonly store = new JsonStore<WebPanel[]>('panels', DEFAULT_PANELS);
   private readonly views = new Map<string, WebContentsView>();
   private openId: string | null = null;
+  /**
+   * The window the panel pages live in. There's one set of pages for all windows (a chat
+   * stays signed in and keeps running), so they move to whichever window opens a panel.
+   */
+  private parent: BrowserWindow | null = null;
 
   constructor(private host: PanelHost) {}
 
@@ -40,16 +45,42 @@ export class WebPanels {
     return this.store.get();
   }
 
-  state(): PanelsState {
-    return { panels: this.list(), open: this.openId };
+  /** What `win`'s rail shows (a panel open in another window isn't open here). */
+  state(win?: BrowserWindow): PanelsState {
+    return { panels: this.list(), open: win && win !== this.parent ? null : this.openId };
   }
 
-  get isOpen(): boolean {
-    return this.openId != null;
+  isOpenIn(win: BrowserWindow): boolean {
+    return this.openId != null && this.parent === win;
+  }
+
+  /** Bring the panel pages into `win` (taking them out of the window they were in). */
+  private moveTo(win: BrowserWindow): void {
+    if (this.parent === win) return;
+    const old = this.parent;
+    this.parent = win;
+    this.openId = null; // a panel open in the other window closes there
+    for (const v of this.views.values()) {
+      try { old?.contentView.removeChildView(v); } catch { /* gone */ }
+      win.contentView.addChildView(v);
+      v.setVisible(false);
+    }
+  }
+
+  /** `win` is closing: take the panel pages out first so they survive it. */
+  release(win: BrowserWindow): void {
+    if (this.parent !== win) return;
+    for (const v of this.views.values()) {
+      try { win.contentView.removeChildView(v); } catch { /* gone */ }
+    }
+    this.parent = null;
+    this.openId = null;
   }
 
   toggle(id: string): void {
     if (!this.list().some((p) => p.id === id)) return;
+    const win = this.host.win();
+    this.moveTo(win);
     this.openId = this.openId === id ? null : id;
     if (this.openId) this.viewFor(this.openId);
     this.changed();
@@ -69,6 +100,7 @@ export class WebPanels {
     if (existing) return this.toggle(existing.id);
     const panel: WebPanel = { id: randomUUID(), url, title: title.trim().slice(0, 40) || new URL(url).hostname };
     this.store.update((list) => [...list, panel]);
+    this.moveTo(this.host.win());
     this.openId = panel.id;
     this.viewFor(panel.id);
     this.changed();
@@ -79,7 +111,7 @@ export class WebPanels {
     const v = this.views.get(id);
     if (v) {
       this.views.delete(id);
-      try { this.host.win.contentView.removeChildView(v); } catch { /* gone */ }
+      try { this.parent?.contentView.removeChildView(v); } catch { /* gone */ }
       try { v.webContents.close(); } catch { /* gone */ }
     }
     if (this.openId === id) this.openId = null;
@@ -109,13 +141,14 @@ export class WebPanels {
     if (p) void this.views.get(id)?.webContents.loadURL(p.url).catch(() => {});
   }
 
-  /** Place the open panel (or hide them all). Called by Browser.layout(). */
-  layout(bounds: { x: number; y: number; width: number; height: number } | null): void {
+  /** Place the open panel (or hide them all) in `win`. Called by Browser.layout(). */
+  layout(win: BrowserWindow, bounds: { x: number; y: number; width: number; height: number } | null): void {
+    if (win !== this.parent) return;
     for (const [id, v] of this.views) {
       const show = !!bounds && id === this.openId;
       v.setVisible(show);
       if (show) {
-        this.host.win.contentView.addChildView(v); // above the tabs
+        win.contentView.addChildView(v); // above the tabs
         v.setBounds(bounds!);
       }
     }
@@ -145,14 +178,15 @@ export class WebPanels {
     this.host.onWebContents(wc);
     void wc.loadURL(p.url).catch(() => {});
     this.views.set(id, v);
-    this.host.win.contentView.addChildView(v);
+    this.parent ??= this.host.win();
+    this.parent.contentView.addChildView(v);
     v.setVisible(false);
     return v;
   }
 
-  private changed(): void {
-    this.host.relayout();
-    this.host.send(Event.PanelsChanged, this.state());
+  /** Lay out every window and tell each what its rail shows. */
+  changed(): void {
+    this.host.changed();
   }
 }
 

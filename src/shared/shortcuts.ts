@@ -54,6 +54,7 @@ export const COMMANDS = [
 
   // --- Tabs ----------------------------------------------------------------
   { id: 'tab.new', label: 'New tab', group: 'tabs', keys: ['CommandOrControl+T'] },
+  { id: 'tab.newWindow', label: 'New window', group: 'tabs', keys: ['CommandOrControl+N'] },
   { id: 'tab.newPrivate', label: 'New private tab', group: 'tabs', keys: ['CommandOrControl+Shift+N'] },
   { id: 'tab.close', label: 'Close tab', group: 'tabs', keys: ['CommandOrControl+W', 'CommandOrControl+F4'] },
   { id: 'tab.reopenClosed', label: 'Reopen closed tab', group: 'tabs', keys: ['CommandOrControl+Shift+T'] },

@@ -26,6 +26,9 @@ export const Channel = {
   TabMenu: 'tab:menu',         // payload: number (id) — right-click on a tab in the strip
   TabMute: 'tab:mute',         // payload: { id, muted } — the tab's speaker icon was clicked
   TabMove: 'tab:move',         // payload: { id, toIndex } — tab dragged to a new place in the strip
+  TabDragStart: 'tab:drag-start', // payload: TabDragStart — a tab / group chip is being pulled (main follows the pointer)
+  TabDragEnd: 'tab:drag-end',     // payload: none — released
+  TabDragCancel: 'tab:drag-cancel', // payload: none — Escape: put it back
   TabGroupMenu: 'tab:group-menu',     // payload: string (group id) — right-click on a group chip
   TabGroupToggle: 'tab:group-toggle', // payload: string (group id) — collapse / expand
   TabGroupRename: 'tab:group-rename', // payload: { id, name }
@@ -385,6 +388,17 @@ export interface HistoryEntry {
   ts: number;
 }
 
+/** A drag began on a tab (`id`) or a group's chip (`group`). */
+export interface TabDragStart {
+  id?: number;
+  group?: string;
+  /** Pointer in the chrome UI, and inside the tab / chip, when it began. */
+  clientX: number;
+  clientY: number;
+  offX: number;
+  offY: number;
+}
+
 export interface TabState {
   id: number;
   title: string;
@@ -432,6 +446,9 @@ export interface BroApi {
   closeTab(id: number): void;
   showTabMenu(id: number): void;
   moveTab(id: number, toIndex: number): void;
+  tabDragStart(p: TabDragStart): void;
+  tabDragEnd(): void;
+  tabDragCancel(): void;
   muteTab(id: number, muted: boolean): void;
   showGroupMenu(id: string): void;
   toggleGroup(id: string): void;

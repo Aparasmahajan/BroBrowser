@@ -46,7 +46,10 @@ export interface TabContext {
   profileId: string;
 }
 
-interface Tab {
+/** Tab ids are unique across every window, so a tab keeps its id when it moves to another one. */
+let nextTabId = 1;
+
+export interface Tab {
   id: number;
   /** Profile the tab belongs to (meaningless for private tabs). */
   profileId: string;
@@ -71,6 +74,8 @@ interface Tab {
   history?: { entries: NavigationEntry[]; index: number };
   /** Reader-view pages this tab showed (data: URL → the article's own URL). */
   readerOf: Map<string, string>;
+  /** Removes the listeners this window's TabManager put on the page (the tab is moving windows). */
+  unwire?: () => void;
 }
 
 /** Split view: two tabs shown side by side while either is active. */
@@ -135,7 +140,9 @@ export function resolveInput(raw: string, search: SearchConfig = DEFAULT_SEARCH)
   if (!input) return START_URL;
   const page = /^bro:\/\/([a-z]+)\/?$/i.exec(input);
   if (page && LIBRARY_VIEWS.includes(page[1].toLowerCase())) return `${LIBRARY_URL}?tab=1#${page[1].toLowerCase()}`;
-  if (/^(https?|file|about|view-source|chrome|magnet):/i.test(input)) return input;
+  // Extension pages (options, popups opened as tabs) too: "options.html" has a dot, so without this
+  // they'd fall through to the domain guess below and become https://chrome-extension//<id>/….
+  if (/^(https?|file|about|view-source|chrome|chrome-extension|magnet):/i.test(input)) return input;
 
   const fill = (tpl: string, q: string) => tpl.replace(/%s/g, encodeURIComponent(q));
   const kw = /^!?(\S+)\s+(.+)$/.exec(input);
@@ -159,7 +166,6 @@ export function resolveInput(raw: string, search: SearchConfig = DEFAULT_SEARCH)
 export class TabManager {
   private tabs: Tab[] = [];
   private activeId = -1;
-  private nextId = 1;
   private closed: ClosedTab[] = [];
   private findTabId = -1;
   private creating = false;
@@ -193,6 +199,10 @@ export class TabManager {
   onMagnet: (url: string, wc?: WebContents) => void = () => {};
   /** Split view's divider moved / appeared / went away (window px, null = none). Set by Browser. */
   onSplitChanged: (x: number | null) => void = () => {};
+  /** Are private tabs open in another window? (They share one session.) Set by Browser. */
+  privateElsewhere: () => boolean = () => false;
+  /** The last tab was moved to another window. Set by Browser (closes the window). */
+  onEmpty: () => void = () => {};
 
   constructor(
     private win: BrowserWindow,
@@ -288,7 +298,7 @@ export class TabManager {
     const profileId = this.sessions.validProfile(opts.profileId ?? opts.sleeping?.profileId ?? this.currentProfile);
     const internal = isLibraryUrl(this.resolve(opts.sleeping?.url ?? url ?? ''));
     const view = this.makeView(isPrivate, profileId, internal);
-    const id = this.nextId++;
+    const id = nextTabId++;
     const tab: Tab = {
       id,
       view,
@@ -379,7 +389,7 @@ export class TabManager {
     try { this.hook(tab, this.hooks.onRemoved); } catch { /* already gone */ }
     try { this.win.contentView.removeChildView(tab.view); } catch { /* already gone */ }
     try { if (wc && !wc.isDestroyed()) wc.close(); } catch { /* already gone */ }
-    if (tab.private && !this.tabs.some((t) => t.private)) this.endPrivate();
+    if (tab.private && !this.hasPrivate()) this.endPrivate();
 
     if (this.activeId === id) {
       const next = this.visibleNear(idx);
@@ -411,6 +421,114 @@ export class TabManager {
     const tab = this.tabs.find((t) => t.id === id);
     const snap = tab && this.snapshotOf(tab);
     this.newTab(snap?.url, { private: tab?.private, profileId: tab?.profileId, afterId: tab?.id });
+  }
+
+  // --- Moving tabs between windows ---------------------------------------------
+
+  has(id: number): boolean {
+    return this.tabs.some((t) => t.id === id);
+  }
+
+  get count(): number {
+    return this.tabs.length;
+  }
+
+  /** Any private tab open here or in another window. */
+  hasPrivate(): boolean {
+    return this.tabs.some((t) => t.private) || this.privateElsewhere();
+  }
+
+  /**
+   * Take a tab out of this window without closing its page, for `adopt` in another
+   * window. Leaves its group and any split. With no tabs left, `onEmpty` runs.
+   */
+  detach(id: number): Tab | undefined {
+    const idx = this.tabs.findIndex((t) => t.id === id);
+    if (idx === -1) return;
+    const [tab] = this.tabs.splice(idx, 1);
+    if (this.split && (this.split.left === id || this.split.right === id)) this.split = null;
+    if (this.findTabId === id) this.findTabId = -1;
+    this.normalize();
+    tab.unwire?.();
+    tab.unwire = undefined;
+    tab.groupId = undefined;
+    try { this.hook(tab, this.hooks.onRemoved); } catch { /* already gone */ }
+    try { this.win.contentView.removeChildView(tab.view); } catch { /* already gone */ }
+
+    if (!this.tabs.length) {
+      this.activeId = -1;
+      this.emitChanged();
+      this.onEmpty();
+    } else if (this.activeId === id) {
+      const next = this.visibleNear(idx);
+      if (next) this.activate(next.id);
+    } else {
+      this.layout();
+      this.emitChanged();
+    }
+    return tab;
+  }
+
+  /**
+   * Take in a tab detached from another window, at `index` in the strip (default: the end).
+   * With `group` it joins that group (made here if this window doesn't have it yet).
+   * `show` false keeps the active tab as it is.
+   */
+  adopt(tab: Tab, index = this.tabs.length, group?: TabGroupInfo, show = true): void {
+    this.tabs.splice(Math.max(0, Math.min(index, this.tabs.length)), 0, tab);
+    if (group && !tab.pinned) {
+      if (!this.groups.has(group.id)) this.groups.set(group.id, { ...group });
+      tab.groupId = group.id;
+    }
+    this.normalize();
+    this.win.contentView.addChildView(tab.view);
+    this.wire(tab);
+    if (!tab.private) this.lastProfile = tab.profileId;
+    this.creating = true;
+    try {
+      this.hook(tab, this.hooks.onCreated);
+    } finally {
+      this.creating = false;
+    }
+    if (show || this.activeId === -1) return this.activate(tab.id);
+    tab.view.setVisible(false);
+    this.layout();
+    this.emitChanged();
+  }
+
+  /** Strip position of a tab (-1 if it isn't here). */
+  indexOf(id: number): number {
+    return this.tabs.findIndex((t) => t.id === id);
+  }
+
+  /** A group's details, if it's in this window. */
+  groupInfo(id: string): TabGroupInfo | undefined {
+    const g = this.groups.get(id);
+    return g && { ...g };
+  }
+
+  /** The tabs of a group, in strip order. */
+  groupTabIds(id: string): number[] {
+    return this.tabs.filter((t) => t.groupId === id).map((t) => t.id);
+  }
+
+  get activeTabId(): number {
+    return this.activeId;
+  }
+
+  /** The window closed: close every page it held. */
+  destroyAll(): void {
+    this.windowClosing = true;
+    const hadPrivate = this.tabs.some((t) => t.private);
+    for (const tab of this.tabs.splice(0)) {
+      const wc = tab.view.webContents;
+      tab.unwire?.();
+      try { this.hook(tab, this.hooks.onRemoved); } catch { /* already gone */ }
+      try { if (wc && !wc.isDestroyed()) wc.close(); } catch { /* already gone */ }
+    }
+    this.split = null;
+    this.groups.clear();
+    if (hadPrivate && !this.privateElsewhere()) this.endPrivate();
   }
 
   // --- Order: pinned tabs first, each group's tabs together -------------------
@@ -961,11 +1079,31 @@ export class TabManager {
 
   private wire(tab: Tab): void {
     const wc = tab.view.webContents;
+    // Listeners go through listen/listenOnce so `unwire` can take them all off again when the
+    // tab moves to another window (whose TabManager wires it afresh).
+    type Fn = (...args: any[]) => void; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const added: [string, Fn][] = [];
+    const listen = ((event: string, fn: Fn) => {
+      added.push([event, fn]);
+      return wc.on(event as 'destroyed', fn);
+    }) as WebContents['on'];
+    const listenOnce = ((event: string, fn: Fn) => {
+      const once: Fn = (...args) => {
+        wc.removeListener(event as 'destroyed', once);
+        fn(...args);
+      };
+      added.push([event, once]);
+      return wc.on(event as 'destroyed', once);
+    }) as WebContents['once'];
+    tab.unwire = () => {
+      if (wc.isDestroyed()) return;
+      for (const [event, fn] of added) wc.removeListener(event as 'destroyed', fn);
+    };
     const changed = () => this.emitChanged();
 
     // The page closed itself (window.close()), crashed for good, or was closed
     // from outside: drop the tab, or every later tab list would touch a dead view.
-    wc.once('destroyed', () => {
+    listenOnce('destroyed', () => {
       // A sleeping tab swaps its view out on purpose; only a view still in use closes the tab.
       if (!this.windowClosing && tab.view.webContents === wc) this.closeTab(tab.id);
     });
@@ -977,23 +1115,23 @@ export class TabManager {
     };
     const recordVisit = () => visit(wc.getTitle());
 
-    wc.on('page-title-updated', (_e, title) => {
+    listen('page-title-updated', (_e, title) => {
       visit(title); // refine the history entry's title
       changed();
     });
-    wc.on('did-navigate', () => {
+    listen('did-navigate', () => {
       recordVisit();
       changed();
     });
-    wc.on('did-navigate-in-page', (_e, _url, isMainFrame) => {
+    listen('did-navigate-in-page', (_e, _url, isMainFrame) => {
       if (isMainFrame) recordVisit();
       changed();
     });
-    wc.on('did-start-loading', changed);
-    wc.on('did-stop-loading', changed);
-    wc.on('audio-state-changed', changed); // speaker icon on the tab
+    listen('did-start-loading', changed);
+    listen('did-stop-loading', changed);
+    listen('audio-state-changed', changed); // speaker icon on the tab
     // Split view: clicking into a pane makes its tab the active one (address bar follows).
-    wc.on('focus', () => {
+    listen('focus', () => {
       if (tab.id !== this.activeId && this.splitPartner(this.activeId) === tab.id) {
         tab.lastActive = Date.now();
         this.activeId = tab.id;
@@ -1001,7 +1139,7 @@ export class TabManager {
         this.emitChanged();
       }
     });
-    wc.on('page-favicon-updated', (_e, icons) => {
+    listen('page-favicon-updated', (_e, icons) => {
       void faviconData(wc.session, icons[0]).then((data) => {
         if (data === tab.favicon || wc.isDestroyed()) return;
         tab.favicon = data;
@@ -1009,19 +1147,19 @@ export class TabManager {
       });
     });
 
-    wc.on('found-in-page', (_e, r) => {
+    listen('found-in-page', (_e, r) => {
       if (tab.id === this.activeId) {
         this.emit(Event.FindResult, { active: r.activeMatchOrdinal, total: r.matches });
       }
     });
 
     // Ctrl/Cmd + mouse wheel (or pinch) → zoom, like Chrome.
-    wc.on('zoom-changed', (_e, dir) => this.zoom(dir === 'in' ? 1 : -1, tab.id));
+    listen('zoom-changed', (_e, dir) => this.zoom(dir === 'in' ? 1 : -1, tab.id));
 
     // The start page has no bridge; its search box navigates to
     // start.html?q=… and we resolve that here, so keywords + the default
     // engine apply there too.
-    wc.on('will-navigate', (e, url) => {
+    listen('will-navigate', (e, url) => {
       if (/^magnet:/i.test(url)) {
         e.preventDefault();
         return this.onMagnet(url, wc);
@@ -1038,7 +1176,7 @@ export class TabManager {
       void wc.loadURL(this.urlFor(tab, q));
     });
 
-    wc.on('context-menu', (_e, params) =>
+    listen('context-menu', (_e, params) =>
       this.onContextMenu(wc, params, { tabId: tab.id, private: tab.private, profileId: tab.profileId }),
     );
 

@@ -1,13 +1,13 @@
-import { Menu, WebContentsView, session, shell, type ContextMenuParams, type MenuItemConstructorOptions, type Session, type WebContents } from 'electron';
+import { Menu, WebContentsView, screen, session, shell, type MenuItemConstructorOptions, type Session, type WebContents } from 'electron';
 import { join } from 'node:path';
-import type { MainWindow } from './window';
+import { MainWindow } from './window';
 import { CHROME_H, PANEL_W, RAIL_W, VTABS_W } from './window';
 import { TabManager, type TabSessions } from './tabs';
 import { Library } from './library';
 import { AdBlock } from './adblock';
 import { Extensions } from './extensions';
 import { JsonStore } from './store';
-import { Sessions } from './sessions';
+import { Sessions, type WindowTabs } from './sessions';
 import { SearchSettings } from './search';
 import { ShortcutManager } from './shortcuts';
 import { commandHandlers } from './commands';
@@ -34,6 +34,7 @@ import {
   type PaletteMode,
   type Prefs,
   type ProfilesState,
+  type SessionTab,
 } from '../shared/ipc-contract';
 import { COMMANDS, type CommandId, type CustomShortcut } from '../shared/shortcuts';
 
@@ -44,6 +45,19 @@ const SETTINGS_HTML = join(__dirname, '../ui/settings.html');
 const LIBRARY_HTML = join(__dirname, '../ui/library.html');
 /** No "persist:" prefix → Chromium keeps it in memory only; nothing reaches disk. */
 const PRIVATE_PARTITION = 'bro-private';
+
+/**
+ * Web pages must never drag the window. Electron honours `app-region: drag` from any page in a
+ * frameless window, and sites built to also run in desktop apps use it (Teams marks its whole
+ * loading screen draggable). In a tab that turns clicks into window drags and double-clicks into
+ * maximise/restore. A user-origin !important rule outranks anything the page's own CSS says.
+ */
+const NO_DRAG_CSS = '*, *::before, *::after { app-region: no-drag !important; -webkit-app-region: no-drag !important; }';
+function noWindowDrag(wc: WebContents): void {
+  wc.on('dom-ready', () => {
+    wc.insertCSS(NO_DRAG_CSS, { cssOrigin: 'user' }).catch(() => {});
+  });
+}
 
 interface AppSettings {
   adblockEnabled: boolean;
@@ -75,17 +89,58 @@ const VIDEO_QUALITIES: [number, string][] = [
   [-1, 'Audio only — least data'],
 ];
 
+/** One open window: its UI views, its tabs and their layout. */
+interface Win {
+  mw: MainWindow;
+  chrome: WebContentsView;
+  settings: WebContentsView;
+  libraryView: WebContentsView;
+  overlays: WebContentsView[];
+  tabs: TabManager;
+  palette: Palette;
+  /** The overlay (Settings / Library) showing, if any. */
+  open: WebContentsView | null;
+  /** Split-view divider x reported by the tab manager (null = no split showing). */
+  splitX: number | null;
+}
+
+/** Height of the tab row at the top of the chrome UI (styles.css --tab-h). */
+const TAB_ROW_H = 36;
+/** How far past the strip (px) a dragged tab may stray before it leaves its window. */
+const STRIP_SLACK = 28;
+
+/** A tab (or a whole group) being dragged with the mouse. Main tracks the pointer itself. */
+interface TabDrag {
+  /** The tab, or the group's tabs in strip order. */
+  ids: number[];
+  group?: string;
+  /** The window whose UI holds the pointer: it reports the release / Escape. */
+  source: Win;
+  /** Where it all was, for Escape. */
+  start: { win: Win; index: number; pos: [number, number]; maximized: boolean };
+  /** Pointer position inside the chrome UI at the start, and inside the tab / chip. */
+  client: { x: number; y: number };
+  grab: { x: number; y: number };
+  /** The window moving with the pointer (a new one holding the tab, or `source` itself). */
+  follow: Win | null;
+  /** Dragging every tab of the window: the window itself follows the pointer. */
+  whole: boolean;
+  /** Whole-window drag hovering over this window's strip (the dragged window is see-through). */
+  over: Win | null;
+  /** A strip-position lookup is in flight. */
+  busy: boolean;
+  timer: NodeJS.Timeout;
+}
+
 /**
- * Assembles the browser window: a top chrome bar (tabs + toolbar), the tab
+ * Assembles Bro's windows. Each has a top chrome bar (tabs + toolbar), the tab
  * content area below it, and two full-area overlays (Settings, Library) that
  * slide over the tabs on demand. Only the chrome + overlay views get the
- * privileged preload.
+ * privileged preload. Services (downloads, extensions, profiles…) are shared by
+ * every window; anything that acts on "the" window acts on the one in use: the
+ * one an IPC message came from, else the last one focused.
  */
 export class Browser {
-  private readonly chrome: WebContentsView;
-  private readonly settings: WebContentsView;
-  private readonly libraryView: WebContentsView;
-  private readonly overlays: WebContentsView[];
   private readonly settingsCfg: JsonStore<AppSettings>;
   private readonly prefs: JsonStore<Prefs>;
   private readonly libraries = new Map<string, Library>();
@@ -93,7 +148,6 @@ export class Browser {
   private readonly wired = new Set<Session>();
   private readonly privateSession: Session;
 
-  readonly tabs: TabManager;
   readonly adblock: AdBlock;
   readonly extensions: Extensions;
   readonly sessions: Sessions;
@@ -105,47 +159,27 @@ export class Browser {
   readonly offline: OfflineManager;
   readonly cleanShare: CleanShare;
   readonly screenshotGuard: ScreenshotGuard;
-  readonly palette: Palette;
   readonly panels: WebPanels;
   private readonly sleepTimer: NodeJS.Timeout;
-  /** Split-view divider x reported by the tab manager (null = no split showing). */
-  private splitX: number | null = null;
+  private readonly menuDeps: ContextMenuDeps;
 
-  private open: WebContentsView | null = null;
+  /** Open windows, oldest first. */
+  private wins: Win[] = [];
+  /** The window last focused. */
+  private focused: Win | null = null;
+  /** The window an IPC message is being handled for. */
+  private override: Win | null = null;
+  /** Called once the last window has closed (index.ts saves everything then). */
+  onAllClosed: () => void = () => {};
+
   private lastFind = '';
-  /** Set once the window starts closing, so teardown can't overwrite the autosaved session. */
+  /** Set once the app starts quitting / the last window closes, so teardown can't overwrite the autosaved session. */
   private closing = false;
   /** Profile last announced to the UI (Library shows its bookmarks/history). */
   private shownProfile: string;
 
-  constructor(private mw: MainWindow) {
-    const win = mw.win;
-    // Overlay views are trusted but sandboxed (they only load our local pages).
-    const mkOverlay = () =>
-      new WebContentsView({
-        webPreferences: { preload: BRIDGE_PRELOAD, contextIsolation: true, sandbox: true, nodeIntegration: false },
-      });
-
-    // The chrome view hosts the extension toolbar, whose preload needs Node
-    // require + ipcRenderer → sandbox:false (contextIsolation stays on; it only
-    // ever loads our own index.html).
-    this.chrome = new WebContentsView({
-      webPreferences: { preload: CHROME_PRELOAD, contextIsolation: true, sandbox: false, nodeIntegration: false },
-    });
-    this.settings = mkOverlay();
-    this.libraryView = mkOverlay();
-    this.overlays = [this.settings, this.libraryView];
-
-    win.contentView.addChildView(this.chrome);
-    void this.chrome.webContents.loadFile(CHROME_HTML);
-    for (const v of this.overlays) {
-      win.contentView.addChildView(v);
-      v.setVisible(false);
-    }
-    void this.settings.webContents.loadFile(SETTINGS_HTML);
-    void this.libraryView.webContents.loadFile(LIBRARY_HTML);
-
-    // Services. Route all their events to every UI view.
+  constructor(first: MainWindow) {
+    // Services. Route all their events to every UI view of every window.
     const send = (ch: string, p: unknown) => this.send(ch, p);
     this.settingsCfg = new JsonStore<AppSettings>('settings', { adblockEnabled: true });
     this.prefs = new JsonStore<Prefs>('prefs', DEFAULT_PREFS);
@@ -157,12 +191,12 @@ export class Browser {
     this.downloads = new DownloadManager(
       send,
       () => this.getPrefs(),
-      () => (win.isDestroyed() ? null : win),
+      () => (this.wins.length && !this.mw.win.isDestroyed() ? this.mw.win : null),
       (partition) => (partition ? session.fromPartition(partition) : session.defaultSession),
     );
     this.videoTools = new VideoTools(send);
-    this.cleanShare = new CleanShare(win, send);
-    this.screenshotGuard = new ScreenshotGuard(win);
+    this.cleanShare = new CleanShare(() => this.wins.map((w) => w.mw.win), send);
+    this.screenshotGuard = new ScreenshotGuard(() => this.wins.map((w) => w.mw.win));
     this.offline = new OfflineManager(
       send,
       () => this.getPrefs(),
@@ -180,40 +214,28 @@ export class Browser {
     this.wire(this.privateSession, { private: true, profileId: DEFAULT_PROFILE, partition: PRIVATE_PARTITION });
     this.wire(session.defaultSession, { private: false, profileId: DEFAULT_PROFILE, partition: '' });
 
-    const tabSessions: TabSessions = {
-      forProfile: (id) => this.profileSession(id),
-      partition: (id) => this.profiles.partition(id),
-      validProfile: (id) => this.profiles.valid(id),
-      privateSession: this.privateSession,
-      privatePartition: PRIVATE_PARTITION,
-    };
-    this.tabs = new TabManager(
-      win,
-      () => this.tabRegion(),
-      send,
-      (profileId, url, title) => this.libraryFor(profileId).addVisit(url, title),
-      (profileId, url) => this.libraryFor(profileId).isBookmarked(url),
-      tabSessions,
-      this.profiles.current,
-    );
-    this.tabs.search = () => this.search.get();
-    this.tabs.bridgePreload = BRIDGE_PRELOAD; // Library tabs (bro://downloads, bro://offline)
-    this.tabs.onMagnet = (url, wc) => void this.openMagnet(url, wc);
-    this.tabs.onChanged = () => {
-      this.autosave();
-      this.syncProfile();
-    };
     // Pages playing a video light up the "Save for offline" button.
-    this.tabs.hasVideo = (wc) => this.offline.hasVideo(wc);
-    this.offline.onMediaChanged = (wcId) => this.tabs.refresh(wcId);
+    this.offline.onMediaChanged = (wcId) => {
+      for (const w of this.wins) w.tabs.refresh(wcId);
+    };
 
-    // Chrome-extension runtime, one per profile (also sets tabs.hooks).
-    this.extensions = new Extensions(win, this.tabs, (id) => this.profileSession(id));
+    // Chrome-extension runtime, one per profile (each window's tabs attach to it).
+    this.extensions = new Extensions(
+      {
+        current: () => ({ tabs: this.tabs, win: this.mw.win }),
+        find: (wc) => {
+          const w = this.wins.find((x) => x.tabs.idForWebContents(wc) != null);
+          return w && { tabs: w.tabs, win: w.mw.win };
+        },
+        creating: () => this.wins.some((w) => w.tabs.isCreating),
+      },
+      (id) => this.profileSession(id),
+    );
     this.extensions.ensure(DEFAULT_PROFILE);
 
     // Right-click menus.
-    const menuDeps: ContextMenuDeps = {
-      window: win,
+    this.menuDeps = {
+      window: () => this.mw.win,
       openTab: (url, o) => this.tabs.newTab(url, o),
       saveAs: (url, w) => this.downloads.saveAs(url, w),
       saveOffline: (w, what, mediaUrl) => this.saveOffline(what, w, mediaUrl),
@@ -227,80 +249,545 @@ export class Browser {
       pip: (w) => void this.pip(w),
       reader: (tabId) => void this.toggleReader(tabId),
     };
-    this.tabs.onContextMenu = (wc, params, ctx) => showTabContextMenu(wc, params, ctx, menuDeps);
-    const pageMenu = (wc: WebContents, params: ContextMenuParams, ctx: TabContext) => showTabContextMenu(wc, params, ctx, menuDeps);
-    for (const v of [this.chrome, ...this.overlays]) {
-      v.webContents.on('context-menu', (_e, params) => showUiContextMenu(v.webContents, params, win));
-    }
 
     // Keyboard shortcuts: in-app ones are matched on every view we own.
-    this.shortcuts = new ShortcutManager(send, commandHandlers(mw, this), (s) => this.runCustom(s));
-    for (const v of [this.chrome, ...this.overlays]) this.shortcuts.attach(v.webContents);
-    this.tabs.onWebContents = (wc) => {
-      this.shortcuts.attach(wc);
-      this.offline.track(wc);
-    };
-
-    // Split view's divider moved → the chrome UI moves its drag handle.
-    this.tabs.onSplitChanged = (x) => {
-      this.splitX = x;
-      this.sendLayout();
-    };
-
-    // Command palette + tab search (one floating view).
-    this.palette = new Palette(
-      win,
-      BRIDGE_PRELOAD,
-      (wc) => this.shortcuts.attach(wc),
-      () => this.tabs.activeWebContents?.focus(),
-    );
+    this.shortcuts = new ShortcutManager(send, commandHandlers(this), (s) => this.runCustom(s));
 
     // Sidebar web panels: browse in the default profile (same logins as your tabs).
     this.panels = new WebPanels({
-      win,
-      send,
+      win: () => this.mw.win,
       session: () => this.profileSession(DEFAULT_PROFILE),
       onWebContents: (wc) => {
+        noWindowDrag(wc);
         this.shortcuts.attach(wc);
-        wc.on('context-menu', (_e, params) => pageMenu(wc, params, { tabId: -1, private: false, profileId: DEFAULT_PROFILE }));
+        wc.on('context-menu', (_e, params) =>
+          showTabContextMenu(wc, params, { tabId: -1, private: false, profileId: DEFAULT_PROFILE }, this.menuDeps),
+        );
       },
       openTab: (url) => {
         this.closeOverlay();
         this.tabs.newTab(url, { profileId: DEFAULT_PROFILE });
       },
-      relayout: () => this.layout(),
+      changed: () => {
+        for (const w of this.wins) {
+          this.layout(w);
+          this.sendTo(w, Event.PanelsChanged, this.panels.state(w.mw.win));
+        }
+      },
     });
 
     // Sleeping tabs: every minute, unload background tabs unused for the chosen time.
-    this.sleepTimer = setInterval(() => this.tabs.sleepIdle(this.getPrefs().tabSleepMinutes), 60_000);
+    this.sleepTimer = setInterval(() => {
+      for (const w of this.wins) w.tabs.sleepIdle(this.getPrefs().tabSleepMinutes);
+    }, 60_000);
 
-    mw.emit = send;
-    win.on('resize', () => this.layout());
-    // Last chance to snapshot the tabs while their webContents still exist.
-    win.on('close', () => {
-      this.autosave();
-      this.closing = true;
-    });
-
-    this.chrome.webContents.on('did-finish-load', () => this.sendLayout());
-    this.chrome.webContents.once('did-finish-load', () => {
+    this.addWindow(first, (w) => {
       const last = this.sessions.getLast();
       const restoring = this.getPrefs().startup === 'restore' && last.tabs.length > 0;
-      if (restoring) this.tabs.restore(last.tabs, last.active);
+      if (restoring) w.tabs.restore(last.tabs, last.active);
       // Links Bro was launched with (default browser, `bro-browser <url>`).
       const launch = this.pendingUrls ?? [];
       this.pendingUrls = null;
-      for (const url of launch) this.tabs.newTab(url);
-      if (!restoring && !launch.length) this.tabs.newTab();
-      this.layout();
-      win.show();
-      this.cleanShare.markWindow(); // tag the window so Linux clean-share can exclude it
+      for (const url of launch) w.tabs.newTab(url);
+      if (!restoring && !launch.length) w.tabs.newTab();
+      this.layout(w);
+      w.mw.win.show();
+      // The other windows open last time come back too.
+      if (restoring) for (const other of last.windows ?? []) if (other.tabs.length) this.newWindow({ restore: other });
       this.screenshotGuard.setEnabled(this.getPrefs().screenshotGuard); // Linux: off by default
       void this.adblock.init();      // async: filter lists load in the background
       void this.extensions.init();   // async: Web Store + restore installed extensions
       this.downloads.init();         // continue downloads interrupted by the last exit
       this.offline.init();           // …and offline saves
     });
+  }
+
+  // --- Windows -------------------------------------------------------------------
+
+  /** The window in use: the one an IPC message came from, else the last one focused. */
+  private get cur(): Win {
+    return this.override ?? this.focused ?? this.wins[this.wins.length - 1];
+  }
+
+  /** The window in use. */
+  get mw(): MainWindow {
+    return this.cur.mw;
+  }
+
+  /** The tabs of the window in use. */
+  get tabs(): TabManager {
+    return this.cur.tabs;
+  }
+
+  /** Command palette of the window in use. */
+  get palette(): Palette {
+    return this.cur.palette;
+  }
+
+  private get chrome(): WebContentsView {
+    return this.cur.chrome;
+  }
+  private get settings(): WebContentsView {
+    return this.cur.settings;
+  }
+  private get libraryView(): WebContentsView {
+    return this.cur.libraryView;
+  }
+  private get open(): WebContentsView | null {
+    return this.cur.open;
+  }
+  private set open(v: WebContentsView | null) {
+    this.cur.open = v;
+  }
+
+  /** Run `fn` for the window that `sender` (one of its views or tabs) belongs to. */
+  forSender<T>(sender: WebContents, fn: () => T): T {
+    const owner = this.wins.find(
+      (w) =>
+        w.chrome.webContents === sender ||
+        w.overlays.some((v) => v.webContents === sender) ||
+        w.palette.owns(sender) ||
+        w.tabs.idForWebContents(sender) != null,
+    );
+    const prev = this.override;
+    this.override = owner ?? prev;
+    try {
+      return fn();
+    } finally {
+      this.override = prev;
+    }
+  }
+
+  /** The window holding a tab. */
+  private winOfTab(id: number): Win | undefined {
+    return this.wins.find((w) => w.tabs.has(id));
+  }
+
+  /** Set up a window: its chrome UI, overlays, tabs and palette. `ready` runs once its UI has loaded. */
+  private addWindow(mw: MainWindow, ready: (w: Win) => void): Win {
+    const win = mw.win;
+    // Overlay views are trusted but sandboxed (they only load our local pages).
+    const mkOverlay = () =>
+      new WebContentsView({
+        webPreferences: { preload: BRIDGE_PRELOAD, contextIsolation: true, sandbox: true, nodeIntegration: false },
+      });
+
+    // The chrome view hosts the extension toolbar, whose preload needs Node
+    // require + ipcRenderer → sandbox:false (contextIsolation stays on; it only
+    // ever loads our own index.html).
+    const chrome = new WebContentsView({
+      webPreferences: { preload: CHROME_PRELOAD, contextIsolation: true, sandbox: false, nodeIntegration: false },
+    });
+    const settings = mkOverlay();
+    const libraryView = mkOverlay();
+    const overlays = [settings, libraryView];
+
+    win.contentView.addChildView(chrome);
+    void chrome.webContents.loadFile(CHROME_HTML);
+    for (const v of overlays) {
+      win.contentView.addChildView(v);
+      v.setVisible(false);
+    }
+    void settings.webContents.loadFile(SETTINGS_HTML);
+    void libraryView.webContents.loadFile(LIBRARY_HTML);
+
+    const w = { mw, chrome, settings, libraryView, overlays, open: null, splitX: null } as unknown as Win;
+    const local = (ch: string, p: unknown) => this.sendTo(w, ch, p);
+
+    const tabSessions: TabSessions = {
+      forProfile: (id) => this.profileSession(id),
+      partition: (id) => this.profiles.partition(id),
+      validProfile: (id) => this.profiles.valid(id),
+      privateSession: this.privateSession,
+      privatePartition: PRIVATE_PARTITION,
+    };
+    const tabs = new TabManager(
+      win,
+      () => this.tabRegion(w),
+      local,
+      (profileId, url, title) => this.libraryFor(profileId).addVisit(url, title),
+      (profileId, url) => this.libraryFor(profileId).isBookmarked(url),
+      tabSessions,
+      this.wins.length ? this.currentProfile() : this.profiles.current,
+    );
+    w.tabs = tabs;
+    tabs.search = () => this.search.get();
+    tabs.bridgePreload = BRIDGE_PRELOAD; // Library tabs (bro://downloads, bro://offline)
+    tabs.onMagnet = (url, wc) => void this.openMagnet(url, wc);
+    tabs.onChanged = () => {
+      this.autosave();
+      if (this.cur === w) this.syncProfile();
+    };
+    tabs.hasVideo = (wc) => this.offline.hasVideo(wc);
+    tabs.privateElsewhere = () => this.wins.some((x) => x !== w && x.tabs.hasPrivate());
+    // Its last tab went to another window: the window goes too (Chrome does this).
+    tabs.onEmpty = () => setImmediate(() => !win.isDestroyed() && win.close());
+    tabs.onContextMenu = (wc, params, ctx) => showTabContextMenu(wc, params, ctx, this.menuDeps);
+    tabs.onWebContents = (wc) => {
+      noWindowDrag(wc);
+      this.shortcuts.attach(wc);
+      this.offline.track(wc);
+    };
+    // Split view's divider moved → the chrome UI moves its drag handle.
+    tabs.onSplitChanged = (x) => {
+      w.splitX = x;
+      this.sendLayout(w);
+    };
+    this.extensions.attach(tabs, win);
+
+    for (const v of [chrome, ...overlays]) {
+      v.webContents.on('context-menu', (_e, params) => showUiContextMenu(v.webContents, params, win));
+      this.shortcuts.attach(v.webContents);
+    }
+
+    // Command palette + tab search (one floating view).
+    w.palette = new Palette(
+      win,
+      BRIDGE_PRELOAD,
+      (wc) => this.shortcuts.attach(wc),
+      () => tabs.activeWebContents?.focus(),
+    );
+
+    this.wins.push(w);
+    this.focused ??= w;
+    mw.emit = local;
+    win.on('resize', () => this.layout(w));
+    win.on('focus', () => {
+      this.focused = w;
+      this.syncProfile();
+    });
+    win.on('close', () => {
+      // Last chance to snapshot the tabs while their webContents still exist. The last
+      // window's tabs (or every window's, when quitting) are what the next launch restores.
+      if (this.closing || this.wins.length === 1) {
+        this.autosave();
+        this.closing = true;
+      }
+      this.panels.release(win); // the panel pages outlive this window
+    });
+    win.on('closed', () => {
+      this.wins = this.wins.filter((x) => x !== w);
+      if (this.focused === w) this.focused = this.wins[this.wins.length - 1] ?? null;
+      if (this.override === w) this.override = null;
+      tabs.destroyAll();
+      w.palette.destroy();
+      for (const v of [chrome, ...overlays]) {
+        try { if (!v.webContents.isDestroyed()) v.webContents.close(); } catch { /* gone */ }
+      }
+      if (!this.wins.length) return this.onAllClosed();
+      this.autosave();
+      this.syncProfile();
+      this.panels.changed();
+    });
+
+    chrome.webContents.on('did-finish-load', () => {
+      this.sendLayout(w);
+      // Tabs may have arrived before the UI could hear about them (a tab dragged out).
+      this.sendTo(w, Event.TabsChanged, tabs.list());
+      this.sendTo(w, Event.PanelsChanged, this.panels.state(win));
+    });
+    chrome.webContents.once('did-finish-load', () => {
+      ready(w);
+      this.cleanShare.markWindow(); // tag the window so Linux clean-share can exclude it
+    });
+    return w;
+  }
+
+  /**
+   * Open another window (Ctrl/Cmd+N), optionally taking tabs (a tab, a group) out of the
+   * window they're in, or reopening a window from the last session.
+   */
+  newWindow(opts: { tabs?: number[]; group?: string; pos?: { x: number; y: number }; inactive?: boolean; restore?: WindowTabs } = {}): Win {
+    const src = this.cur;
+    const [width, height] = src.mw.win.isMaximized() || src.mw.win.isFullScreen() ? [1280, 820] : src.mw.win.getSize();
+    const [x, y] = src.mw.win.getPosition();
+    const at = opts.pos ?? { x: x + 32, y: y + 32 }; // cascade
+    const mw = new MainWindow({ x: Math.round(at.x), y: Math.round(at.y), width, height });
+    mw.setCaptureHidden(src.mw.getCaptureHidden()); // screen-share invisibility covers every window
+    if (src.mw.getOpacity() !== 1) mw.setOpacity(src.mw.getOpacity());
+    const w = this.addWindow(mw, (w) => {
+      if (mw.win.isDestroyed()) return;
+      if (opts.restore) w.tabs.restore(opts.restore.tabs, opts.restore.active);
+      if (!w.tabs.count) w.tabs.newTab();
+      this.layout(w);
+      // Still being dragged around: don't take focus from the window holding the pointer.
+      if (opts.inactive && this.drag?.follow === w) mw.win.showInactive();
+      else mw.win.show();
+      if (!opts.restore && !opts.tabs) this.focusOmniboxIn(w);
+    });
+    if (opts.tabs?.length) this.moveTabs(opts.tabs, w, undefined, opts.group);
+    return w;
+  }
+
+  /**
+   * Move tabs (one tab, or a group's tabs with `group`) from the window holding them into
+   * `to`, at strip `index` (default: the end). A window left with no tabs closes.
+   */
+  private moveTabs(ids: number[], to: Win, index?: number, group?: string): void {
+    const from = ids.length ? this.winOfTab(ids[0]) : undefined;
+    if (!from) return;
+    if (from === to) {
+      if (index != null && ids.length === 1) to.tabs.move(ids[0], Math.min(index, to.tabs.count - 1));
+      return;
+    }
+    const info = group ? from.tabs.groupInfo(group) : undefined;
+    const moving = ids.filter((id) => from.tabs.has(id));
+    const shown = moving.includes(from.tabs.activeTabId) ? from.tabs.activeTabId : moving[0];
+    // The active one leaves last, so the window doesn't wake (load) the others on the way.
+    const order = [...moving.filter((id) => id !== shown), shown];
+    const taken = new Map(order.map((id) => [id, from.tabs.detach(id)] as const));
+    let at = index ?? to.tabs.count;
+    for (const id of moving) {
+      const tab = taken.get(id);
+      if (tab) to.tabs.adopt(tab, at++, info, false);
+    }
+    if (shown != null && to.tabs.has(shown)) to.tabs.activate(shown);
+    this.layout(to);
+  }
+
+  /** Menus: "Move tab / group to new window" and "Move … to window ▸". */
+  moveToWindow(what: { tab?: number; group?: string }, target: Win | 'new'): void {
+    const from = what.tab != null ? this.winOfTab(what.tab) : this.wins.find((w) => what.group && w.tabs.groupInfo(what.group));
+    if (!from) return;
+    const ids = what.group ? from.tabs.groupTabIds(what.group) : [what.tab!];
+    if (!ids.length) return;
+    if (target !== 'new') {
+      this.moveTabs(ids, target, undefined, what.group);
+      if (!target.mw.win.isVisible()) target.mw.win.show();
+      target.mw.win.focus();
+      return;
+    }
+    if (ids.length >= from.tabs.count) return; // it already has the window to itself
+    const prev = this.override;
+    this.override = from;
+    try {
+      this.newWindow({ tabs: ids, group: what.group });
+    } finally {
+      this.override = prev;
+    }
+  }
+
+  /** "Move to window ▸ Window 2: …" — other open windows (named after their active tab). */
+  private moveToMenu(what: { tab?: number; group?: string }): MenuItemConstructorOptions[] {
+    const from = what.tab != null ? this.winOfTab(what.tab) : this.wins.find((w) => what.group && w.tabs.groupInfo(what.group));
+    const others = this.wins.filter((w) => w !== from && !w.mw.win.isDestroyed());
+    if (!from || !others.length) return [];
+    const label = what.group ? 'Move group to window' : 'Move tab to window';
+    return [{ label, submenu: others.map((w) => {
+      const n = this.wins.indexOf(w) + 1;
+      const title = w.tabs.activeInfo()?.title || 'New Tab';
+      return {
+        label: `Window ${n}: ${title.length > 40 ? `${title.slice(0, 39)}…` : title}`,
+        click: () => this.moveToWindow(what, w),
+      };
+    }) }];
+  }
+
+  // --- Dragging tabs between windows (Chrome) ---------------------------------------
+  //
+  // The chrome UI only says when a drag starts and ends; main follows the pointer itself.
+  // Out of the strip, the tab moves into a new window that follows the pointer (or, when
+  // it's the window's only tab, the window itself does). Over another window's strip it
+  // joins that window, and along a strip it moves to where the pointer is.
+
+  private drag: TabDrag | null = null;
+
+  /** A tab (or a group's chip) was pulled in this window's strip. */
+  startTabDrag(p: { id?: number; group?: string; clientX: number; clientY: number; offX: number; offY: number }): void {
+    if (this.drag) this.endTabDrag(true);
+    const source = this.cur;
+    const ids = p.group ? source.tabs.groupTabIds(p.group) : p.id != null && source.tabs.has(p.id) ? [p.id] : [];
+    if (!ids.length) return;
+    const win = source.mw.win;
+    const d: TabDrag = {
+      ids,
+      group: p.group,
+      source,
+      start: { win: source, index: source.tabs.indexOf(ids[0]), pos: win.getPosition() as [number, number], maximized: win.isMaximized() },
+      client: { x: Number(p.clientX) || 0, y: Number(p.clientY) || 0 },
+      grab: { x: Number(p.offX) || 0, y: Number(p.offY) || 0 },
+      follow: null,
+      whole: ids.length >= source.tabs.count,
+      over: null,
+      busy: false,
+      timer: setInterval(() => this.dragTick(), 16),
+    };
+    this.drag = d;
+    if (d.whole && !win.isFullScreen()) {
+      d.follow = source;
+      if (win.isMaximized()) win.unmaximize();
+    }
+  }
+
+  /** Released (`commit`) or Escape. */
+  endTabDrag(commit: boolean): void {
+    const d = this.drag;
+    if (!d) return;
+    clearInterval(d.timer);
+    this.drag = null;
+    const holder = this.winOfTab(d.ids[0]);
+    if (d.whole) {
+      const win = d.source.mw.win;
+      if (!win.isDestroyed()) win.setOpacity(d.source.mw.getOpacity());
+      if (commit && d.over && holder === d.source) {
+        // Dropped on another window's strip: the tabs go there, the emptied window closes.
+        const target = d.over;
+        void this.stripIndex(target, d.ids[0]).then((i) => {
+          this.moveTabs(d.ids, target, i ?? undefined, d.group);
+          if (!target.mw.win.isDestroyed()) target.mw.win.focus();
+        });
+        return;
+      }
+      if (!commit && !win.isDestroyed()) {
+        win.setPosition(...d.start.pos);
+        if (d.start.maximized) win.maximize();
+      }
+      return;
+    }
+    if (!commit) {
+      // Escape: back where it came from.
+      if (this.wins.includes(d.start.win)) this.moveTabs(d.ids, d.start.win, d.start.index, d.group);
+      return;
+    }
+    if (holder && !holder.mw.win.isDestroyed()) {
+      if (!holder.mw.win.isVisible()) holder.mw.win.show(); // shows itself when its UI loads otherwise
+      else holder.mw.win.focus();
+    }
+  }
+
+  private dragTick(): void {
+    const d = this.drag;
+    if (!d) return;
+    const holder = this.winOfTab(d.ids[0]);
+    if (!holder || !this.wins.includes(d.source) || d.source.chrome.webContents.isDestroyed()) return this.endTabDrag(true);
+    const pt = screen.getCursorScreenPoint();
+
+    if (d.whole) {
+      // The window itself rides along; over another window's strip it turns see-through,
+      // and letting go there puts its tabs in that window.
+      const win = d.source.mw.win;
+      if (!d.follow) return; // full screen: nothing to move
+      d.over = this.stripUnder(pt, d.source);
+      win.setOpacity(d.over ? 0 : d.source.mw.getOpacity());
+      win.setPosition(Math.round(pt.x - d.client.x), Math.round(pt.y - d.client.y));
+      return;
+    }
+
+    if (d.follow) {
+      const over = this.stripUnder(pt, d.follow);
+      if (over) {
+        // Into another window's strip: the tab joins it (its window closes, being empty).
+        d.follow = null;
+        this.moveTabs(d.ids, over, undefined, d.group);
+        return;
+      }
+      if (!d.follow.mw.win.isDestroyed()) d.follow.mw.win.setPosition(...this.followPos(pt, d));
+      return;
+    }
+
+    if (!this.inStrip(holder, pt)) {
+      const over = this.stripUnder(pt, holder);
+      if (over) return this.moveTabs(d.ids, over, undefined, d.group);
+      // Pulled out of the strip: a new window holds it, under the pointer.
+      const [x, y] = this.followPos(pt, d);
+      const prev = this.override;
+      this.override = holder;
+      try {
+        d.follow = this.newWindow({ tabs: d.ids, group: d.group, pos: { x, y }, inactive: true });
+      } finally {
+        this.override = prev;
+      }
+      return;
+    }
+
+    // Along the strip: the tab moves to where the pointer is (a group stays put).
+    if (d.ids.length !== 1 || d.busy) return;
+    d.busy = true;
+    const id = d.ids[0];
+    const b = holder.mw.win.getContentBounds();
+    void this.stripIndex(holder, id, pt.x - b.x, pt.y - b.y).then((i) => {
+      d.busy = false;
+      if (this.drag !== d || i == null || !holder.tabs.has(id) || holder.tabs.indexOf(id) === i) return;
+      holder.tabs.move(id, i);
+    });
+  }
+
+  /** Where a window that follows the pointer goes: the dragged tab stays under it. */
+  private followPos(pt: Electron.Point, d: TabDrag): [number, number] {
+    // In a fresh window the tab is the first in the strip (8px in), or the first in the column.
+    const vertical = this.getPrefs().verticalTabs;
+    const ox = (vertical ? 6 : 8) + d.grab.x;
+    const oy = (vertical ? CHROME_H + 8 : 4) + d.grab.y;
+    return [Math.round(pt.x - ox), Math.round(pt.y - oy)];
+  }
+
+  /** Is the pointer on (or near) `w`'s tab strip / vertical tabs column? */
+  private inStrip(w: Win, pt: Electron.Point): boolean {
+    const win = w.mw.win;
+    if (win.isDestroyed() || !win.isVisible() || win.isMinimized()) return false;
+    const b = win.getContentBounds();
+    const x = pt.x - b.x;
+    const y = pt.y - b.y;
+    if (x < 0 || x >= b.width) return false;
+    if (this.getPrefs().verticalTabs) return y >= TAB_ROW_H && y < b.height && x < VTABS_W + STRIP_SLACK;
+    return y >= -STRIP_SLACK / 2 && y < TAB_ROW_H + STRIP_SLACK;
+  }
+
+  /** The window (other than `except`) whose strip is under the pointer; the focused one wins. */
+  private stripUnder(pt: Electron.Point, except: Win): Win | null {
+    const order = [...this.wins].reverse().sort((a, b) => Number(b === this.focused) - Number(a === this.focused));
+    return order.find((w) => w !== except && this.inStrip(w, pt)) ?? null;
+  }
+
+  /** Strip position for `id` at the pointer (window content coordinates), asked of the chrome UI. */
+  private async stripIndex(w: Win, id: number, x?: number, y?: number): Promise<number | null> {
+    if (x == null || y == null) {
+      const pt = screen.getCursorScreenPoint();
+      const b = w.mw.win.getContentBounds();
+      x = pt.x - b.x;
+      y = pt.y - b.y;
+    }
+    try {
+      const i: unknown = await w.chrome.webContents.executeJavaScript(`window.broDropIndex?.(${Math.round(x)}, ${Math.round(y)}, ${Number(id)})`);
+      return typeof i === 'number' && Number.isInteger(i) && i >= 0 ? i : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Screen-share invisibility is all or nothing: every window follows. */
+  setCaptureHidden(hidden: boolean): void {
+    for (const w of this.wins) w.mw.setCaptureHidden(hidden);
+  }
+
+  toggleCaptureHidden(): void {
+    this.setCaptureHidden(!this.mw.getCaptureHidden());
+  }
+
+  /** Boss key: hide every window at once, or bring them all back. */
+  toggleHiddenAll(): void {
+    const anyVisible = this.wins.some((w) => w.mw.win.isVisible());
+    for (const w of this.wins) {
+      if (anyVisible) w.mw.win.hide();
+      else w.mw.win.show();
+    }
+    if (!anyVisible) this.mw.win.focus();
+  }
+
+  /** Bring the window in use forward (another app opened a link, dock click). */
+  reveal(): void {
+    if (!this.wins.length) return;
+    const win = this.mw.win;
+    if (!win.isVisible()) win.show(); // hidden by the boss key
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  }
+
+  /** The app is quitting: every window's tabs are saved, whatever order they close in. */
+  prepareQuit(): void {
+    if (this.closing) return;
+    this.autosave();
+    this.closing = true;
   }
 
   // --- Sessions: every one tabs use gets ad blocking + downloads ---------------
@@ -332,7 +819,7 @@ export class Browser {
   }
 
   private currentProfile(): string {
-    return this.tabs ? this.tabs.currentProfile : this.profiles.current;
+    return this.wins.length ? this.tabs.currentProfile : this.profiles.current;
   }
 
   private libraryFor(id: string): Library {
@@ -373,12 +860,12 @@ export class Browser {
   updateProfile(id: string, patch: { name?: string; color?: string }): void {
     this.profiles.update(id, patch);
     this.send(Event.ProfilesChanged, this.profilesState());
-    this.send(Event.TabsChanged, this.tabs.list());
+    for (const w of this.wins) this.sendTo(w, Event.TabsChanged, w.tabs.list());
   }
 
   removeProfile(id: string): boolean {
     if (id === DEFAULT_PROFILE || !this.profiles.get(id)) return false;
-    this.tabs.closeProfileTabs(id);
+    for (const w of this.wins) w.tabs.closeProfileTabs(id);
     this.downloads.dropProfile(id);
     this.libraries.get(id)?.flush();
     this.libraries.delete(id);
@@ -472,9 +959,19 @@ export class Browser {
   }
 
   focusOmnibox(): void {
-    this.closeOverlay();
-    this.chrome.webContents.send(Event.FocusOmnibox);
-    this.chrome.webContents.focus();
+    this.focusOmniboxIn(this.cur);
+  }
+
+  private focusOmniboxIn(w: Win): void {
+    const prev = this.override;
+    this.override = w;
+    try {
+      this.closeOverlay();
+      w.chrome.webContents.send(Event.FocusOmnibox);
+      w.chrome.webContents.focus();
+    } finally {
+      this.override = prev;
+    }
   }
 
   /** Right-click on a tab in the strip: Chrome's tab menu (plus split view and sleep). */
@@ -507,6 +1004,8 @@ export class Browser {
       { type: 'separator' },
       { label: 'Reload', ...keys('nav.reload'), click: () => tabs.reload(id) },
       { label: 'Duplicate', ...keys('tab.duplicate'), click: () => tabs.duplicate(id) },
+      { label: 'Move tab to new window', enabled: list.length > 1, click: () => this.moveToWindow({ tab: id }, 'new') },
+      ...this.moveToMenu({ tab: id }),
       { label: state.pinned ? 'Unpin' : 'Pin', ...keys('tab.pin'), click: () => tabs.setPinned(id, !state.pinned) },
       { label: state.muted ? 'Unmute site' : 'Mute site', ...keys('tab.mute'), click: () => tabs.setMuted(id, !state.muted) },
       partner != null
@@ -557,6 +1056,13 @@ export class Browser {
       },
       { label: g.collapsed ? 'Expand group' : 'Collapse group', click: () => tabs.toggleGroup(groupId) },
       { type: 'separator' },
+      {
+        label: 'Move group to new window',
+        enabled: tabs.groupTabIds(groupId).length < tabs.count,
+        click: () => this.moveToWindow({ group: groupId }, 'new'),
+      },
+      ...this.moveToMenu({ group: groupId }),
+      { type: 'separator' },
       { label: 'Ungroup', click: () => tabs.ungroup(groupId) },
       { label: 'Close group', click: () => tabs.closeGroup(groupId) },
     ]).popup({ window: this.mw.win });
@@ -567,9 +1073,10 @@ export class Browser {
   /** Reader view on/off for a tab (default: the active one). */
   async toggleReader(tabId?: number): Promise<void> {
     const id = tabId ?? this.tabs.list().find((t) => t.active)?.id;
-    const wc = id == null ? undefined : this.tabs.webContentsFor(id);
+    const tabs = (id != null && this.winOfTab(id)?.tabs) || this.tabs;
+    const wc = id == null ? undefined : tabs.webContentsFor(id);
     if (id == null || !wc || wc.isDestroyed()) return;
-    const source = this.tabs.readerSource(id);
+    const source = tabs.readerSource(id);
     if (source) {
       // Leave: Back if the article is right behind us (keeps its scroll position), else load it.
       const nav = wc.navigationHistory;
@@ -586,7 +1093,7 @@ export class Browser {
       if (!article) return this.notice('No article found on this page for Reader view');
       if (!url) return this.notice('This article is too long for Reader view');
       if (wc.isDestroyed() || wc.getURL() !== page) return; // the user moved on meanwhile
-      this.tabs.showReader(id, url, page);
+      tabs.showReader(id, url, page);
     } catch (e) {
       console.warn('[bro] reader view failed:', e);
       this.notice('Reader view couldn’t read this page');
@@ -665,7 +1172,7 @@ export class Browser {
 
   /** Save a tab (default: the active one) for offline: page snapshot and/or its videos. */
   saveOffline(what: OfflineWhat, wc = this.tabs.activeWebContents, mediaUrl?: string): void {
-    const ctx = wc && this.tabs.contextOf(wc);
+    const ctx = wc && this.contextOf(wc);
     if (!wc || !ctx || !/^https?:/i.test(wc.getURL())) return;
     const partition = ctx.private ? PRIVATE_PARTITION : this.profiles.partition(ctx.profileId);
     this.offline.save(wc, { private: ctx.private, profileId: ctx.profileId, partition }, what, mediaUrl);
@@ -731,7 +1238,21 @@ export class Browser {
   // --- Sessions --------------------------------------------------------------
 
   saveSession(name: string): void {
-    this.sessions.save(name, this.tabs.snapshot().tabs);
+    this.sessions.save(name, this.snapshotAll());
+  }
+
+  /** Every window's tabs, window after window (saved sessions, data export). */
+  snapshotAll(): SessionTab[] {
+    return this.wins.flatMap((w) => w.tabs.snapshot().tabs);
+  }
+
+  /** The tab a page belongs to, in whichever window. */
+  private contextOf(wc: WebContents): TabContext | undefined {
+    for (const w of this.wins) {
+      const ctx = w.tabs.contextOf(wc);
+      if (ctx) return ctx;
+    }
+    return undefined;
   }
 
   /** Ctrl/Cmd+Shift+D: snapshot all tabs under a dated name, then show the list. */
@@ -763,8 +1284,10 @@ export class Browser {
   }
 
   private autosave(): void {
-    if (this.closing) return;
-    this.sessions.setLast(this.tabs.snapshot());
+    if (this.closing || !this.wins.length) return;
+    const [first, ...others] = this.wins.map((w) => w.tabs.snapshot()).filter((t) => t.tabs.length);
+    if (!first) return this.sessions.setLast({ tabs: [], active: 0 });
+    this.sessions.setLast({ ...first, windows: others.length ? others : undefined });
   }
 
   // --- Custom shortcuts ------------------------------------------------------
@@ -812,7 +1335,7 @@ export class Browser {
     const relayout = next.verticalTabs !== this.getPrefs().verticalTabs || next.sidebar !== this.getPrefs().sidebar;
     if (!next.sidebar) this.panels.close();
     this.prefs.set(next);
-    if (relayout) this.layout();
+    if (relayout) for (const w of this.wins) this.layout(w);
     this.send(Event.PrefsChanged, next);
     this.screenshotGuard.setEnabled(next.screenshotGuard); // Linux screenshot guard on/off
     this.downloads.schedule(); // a higher limit starts queued downloads right away
@@ -835,7 +1358,7 @@ export class Browser {
       void shell.openExternal(url).catch(() => {}); // the system's torrent app
       return null;
     }
-    const ctx = wc && this.tabs.contextOf(wc);
+    const ctx = wc && this.contextOf(wc);
     const isPrivate = !!ctx?.private;
     const profileId = ctx?.profileId ?? this.currentProfile();
     const err = this.downloads.addTorrent(url, {
@@ -853,41 +1376,47 @@ export class Browser {
    * The area tabs (and Settings/Library) get: below the top bar, right of the vertical
    * tabs column, left of the sidebar rail and any open web panel.
    */
-  private tabRegion() {
-    const [w, h] = this.mw.win.getContentSize();
+  private tabRegion(w: Win = this.cur) {
+    const [width, h] = w.mw.win.getContentSize();
     const prefs = this.getPrefs();
     const left = prefs.verticalTabs ? VTABS_W : 0;
     const rail = prefs.sidebar ? RAIL_W : 0;
-    const panel = prefs.sidebar && this.panels?.isOpen ? Math.min(PANEL_W, Math.max(0, w - left - rail - 320)) : 0;
-    return { x: left, y: CHROME_H, width: Math.max(0, w - left - rail - panel), height: Math.max(0, h - CHROME_H) };
+    const panel = prefs.sidebar && this.panels?.isOpenIn(w.mw.win) ? Math.min(PANEL_W, Math.max(0, width - left - rail - 320)) : 0;
+    return { x: left, y: CHROME_H, width: Math.max(0, width - left - rail - panel), height: Math.max(0, h - CHROME_H) };
   }
 
-  private layout(): void {
-    const [w, h] = this.mw.win.getContentSize();
+  private layout(w: Win = this.cur): void {
+    if (w.mw.win.isDestroyed()) return;
+    const [width, h] = w.mw.win.getContentSize();
     // The chrome UI fills the window *under* every other view: the top bar, the vertical
     // tabs column, the sidebar rail and the split-view divider are the parts left uncovered.
-    this.chrome.setBounds({ x: 0, y: 0, width: w, height: h });
-    const r = this.tabRegion();
-    this.tabs.layout();
-    if (this.open) this.open.setBounds(r);
-    const panelW = w - (this.getPrefs().sidebar ? RAIL_W : 0) - (r.x + r.width);
-    this.panels?.layout(panelW > 0 ? { x: r.x + r.width, y: CHROME_H, width: panelW, height: r.height } : null);
-    this.palette?.place();
-    this.sendLayout();
+    w.chrome.setBounds({ x: 0, y: 0, width, height: h });
+    const r = this.tabRegion(w);
+    w.tabs.layout();
+    if (w.open) w.open.setBounds(r);
+    const panelW = width - (this.getPrefs().sidebar ? RAIL_W : 0) - (r.x + r.width);
+    this.panels?.layout(w.mw.win, panelW > 0 ? { x: r.x + r.width, y: CHROME_H, width: panelW, height: r.height } : null);
+    w.palette.place();
+    this.sendLayout(w);
   }
 
-  private sendLayout(): void {
+  private sendLayout(w: Win): void {
     const p = this.getPrefs();
-    const state: LayoutState = { verticalTabs: p.verticalTabs, sidebar: p.sidebar, splitX: this.splitX };
-    if (!this.chrome.webContents.isDestroyed()) this.chrome.webContents.send(Event.Layout, state);
+    const state: LayoutState = { verticalTabs: p.verticalTabs, sidebar: p.sidebar, splitX: w.splitX };
+    if (!w.chrome.webContents.isDestroyed()) w.chrome.webContents.send(Event.Layout, state);
   }
 
+  /** To every window. */
   private send(channel: string, payload: unknown): void {
-    for (const v of [this.chrome, ...this.overlays]) {
+    for (const w of this.wins) this.sendTo(w, channel, payload);
+  }
+
+  /** To one window's UI: its chrome bar, overlays and Library tabs (bro://downloads, bro://offline…). */
+  private sendTo(w: Win, channel: string, payload: unknown): void {
+    for (const v of [w.chrome, ...w.overlays]) {
       if (!v.webContents.isDestroyed()) v.webContents.send(channel, payload);
     }
-    // Library tabs (bro://downloads, bro://offline…) get the same live updates.
-    for (const wc of this.tabs?.internalWebContents() ?? []) wc.send(channel, payload);
+    for (const wc of w.tabs?.internalWebContents() ?? []) wc.send(channel, payload);
   }
 
   /** Persist pending writes and release global hotkeys (window closed / app quitting). */

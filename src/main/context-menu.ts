@@ -12,7 +12,8 @@ import type { TabContext } from './tabs';
 import type { OfflineWhat, Profile } from '../shared/ipc-contract';
 
 export interface ContextMenuDeps {
-  window: BrowserWindow;
+  /** The window the menu pops up over. */
+  window: () => BrowserWindow;
   openTab(url: string, opts: { private?: boolean; profileId?: string; background?: boolean }): void;
   saveAs(url: string, wc: WebContents): void;
   saveOffline(wc: WebContents, what: OfflineWhat, mediaUrl?: string): void;
@@ -123,7 +124,7 @@ export function showTabContextMenu(wc: WebContents, params: ContextMenuParams, c
   for (const item of ext) menu.append(item);
   if (ext.length) menu.append(separator());
   menu.append(new MenuItem({ label: 'Inspect', click: () => inspect(wc, params) }));
-  menu.popup({ window: deps.window });
+  menu.popup({ window: deps.window() });
 }
 
 /** Bro's own pages (address bar, Settings, Library): just the editing menu. */

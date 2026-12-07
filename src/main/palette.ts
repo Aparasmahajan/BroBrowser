@@ -25,6 +25,17 @@ export class Palette {
     private refocus: () => void,
   ) {}
 
+  /** Is this the palette's own page? */
+  owns(wc: WebContents): boolean {
+    return this.view?.webContents === wc;
+  }
+
+  /** The window is closing. */
+  destroy(): void {
+    try { this.view?.webContents.close(); } catch { /* gone */ }
+    this.view = null;
+  }
+
   get visible(): boolean {
     return !!this.view?.getVisible();
   }

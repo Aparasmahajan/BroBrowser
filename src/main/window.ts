@@ -1,4 +1,4 @@
-import { BrowserWindow, nativeTheme } from 'electron';
+import { BrowserWindow, nativeTheme, type Rectangle } from 'electron';
 import { Event } from '../shared/ipc-contract';
 
 export const OPACITY_MIN = 0.2; // never let the user fade the window fully away
@@ -11,11 +11,11 @@ export const RAIL_W = 44;   // sidebar panel icons (right)
 export const PANEL_W = 420; // an open web panel, between the tabs and the rail
 
 /**
- * Owns the single top-level BrowserWindow plus the two signature features:
- * screen-share invisibility (setContentProtection) and window opacity
- * (setOpacity). The chrome UI, the tab views and the settings overlay are all
- * layered inside this one native window (see browser.ts), so both flags cover
- * everything on screen at once.
+ * One top-level BrowserWindow plus the two signature features: screen-share
+ * invisibility (setContentProtection) and window opacity (setOpacity). The chrome
+ * UI, the tab views and the settings overlay are all layered inside the native
+ * window (see browser.ts), so both flags cover everything on screen at once.
+ * Bro can have several of these (a tab dragged out of the strip opens one).
  */
 export class MainWindow {
   readonly win: BrowserWindow;
@@ -26,10 +26,11 @@ export class MainWindow {
   private captureHidden = true; // default ON — the whole point of this browser
   private overlayMode = false;
 
-  constructor() {
+  constructor(bounds?: Partial<Rectangle>) {
     this.win = new BrowserWindow({
       width: 1280,
       height: 820,
+      ...bounds,
       minWidth: 720,
       minHeight: 480,
       show: false,
