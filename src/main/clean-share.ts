@@ -19,7 +19,7 @@ import { Event, type CleanShareState } from '../shared/ipc-contract';
  */
 export class CleanShare {
   private proc: ChildProcess | null = null;
-  private marked = false;
+  private readonly marked = new WeakSet<BrowserWindow>();
   private lastError = '';
 
   /** The feature exists on Linux. X11 uses the live mirror; Wayland uses the portal. */
@@ -29,7 +29,8 @@ export class CleanShare {
     process.platform === 'linux' && (process.env.XDG_SESSION_TYPE ?? '').toLowerCase() === 'wayland';
 
   constructor(
-    private readonly win: BrowserWindow,
+    /** Every open Bro window (all of them are kept out of the clean copy). */
+    private readonly windows: () => BrowserWindow[],
     private readonly emit: (channel: string, payload: unknown) => void,
   ) {}
 
@@ -49,28 +50,31 @@ export class CleanShare {
   }
 
   /**
-   * Tag Bro's native window with the `_BRO_HIDE` X property the mirror looks for,
+   * Tag Bro's native windows with the `_BRO_HIDE` X property the mirror looks for,
    * so it's excluded from the clean copy. Safe to call more than once; it's a
    * no-op off X11 or if the window has no native handle yet.
    */
   markWindow(): void {
     // xprop is X11-only; on Wayland the portal does the exclusion instead.
-    if (!this.supported || this.wayland || this.marked || this.win.isDestroyed()) return;
-    let xid: number;
-    try {
-      // On X11 getNativeWindowHandle() is the X11 Window id (fits in 32 bits).
-      xid = this.win.getNativeWindowHandle().readUInt32LE(0);
-    } catch {
-      return;
+    if (!this.supported || this.wayland) return;
+    for (const win of this.windows()) {
+      if (this.marked.has(win) || win.isDestroyed()) continue;
+      let xid: number;
+      try {
+        // On X11 getNativeWindowHandle() is the X11 Window id (fits in 32 bits).
+        xid = win.getNativeWindowHandle().readUInt32LE(0);
+      } catch {
+        continue;
+      }
+      if (!xid) continue;
+      execFile(
+        'xprop',
+        ['-id', String(xid), '-f', '_BRO_HIDE', '32c', '-set', '_BRO_HIDE', '1'],
+        (err) => {
+          if (!err) this.marked.add(win);
+        },
+      );
     }
-    if (!xid) return;
-    execFile(
-      'xprop',
-      ['-id', String(xid), '-f', '_BRO_HIDE', '32c', '-set', '_BRO_HIDE', '1'],
-      (err) => {
-        if (!err) this.marked = true;
-      },
-    );
   }
 
   toggle(): void {

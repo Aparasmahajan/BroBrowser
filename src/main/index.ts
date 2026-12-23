@@ -39,36 +39,28 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  let mw: MainWindow | null = null;
   let browser: Browser | null = null;
   let launchUrls = urlsFromArgv(process.argv); // consumed by the first window only
 
   const boot = () => {
-    const w = new MainWindow();
-    const b = new Browser(w);
-    mw = w;
+    const b = new Browser(new MainWindow());
     browser = b;
-    registerIpc(w, b);
+    registerIpc(b);
     b.openUrls(launchUrls);
     launchUrls = [];
     buildMenu(b);
     b.shortcuts.onChange = () => buildMenu(b); // keep menu labels in sync with rebinding
-    // macOS keeps running without a window; save + release hotkeys now so a
-    // later re-boot starts clean.
-    w.win.on('closed', () => {
+    // macOS keeps running without a window; save + release hotkeys once the last
+    // window closes so a later re-boot starts clean.
+    b.onAllClosed = () => {
       b.flush();
       if (browser === b) browser = null;
-      if (mw === w) mw = null;
-    });
+    };
   };
 
   app.on('second-instance', (_e, argv, cwd) => {
     browser?.openUrls(urlsFromArgv(argv, cwd));
-    if (mw) {
-      if (!mw.win.isVisible()) mw.win.show(); // hidden by the boss key
-      if (mw.win.isMinimized()) mw.win.restore();
-      mw.win.focus();
-    }
+    browser?.reveal();
   });
 
   // `components` only exists in castlabs' Electron (Widevine). On upstream Electron it is
@@ -93,12 +85,17 @@ if (!gotLock) {
     initAutoUpdate();
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) boot();
-      else if (mw && !mw.win.isVisible()) mw.win.show(); // dock click after the boss key
+      else browser?.reveal(); // dock click after the boss key
     });
   });
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
+  });
+
+  // Quitting closes the windows one by one: save them all before the first one goes.
+  app.on('before-quit', () => {
+    browser?.prepareQuit();
   });
 
   app.on('will-quit', () => {

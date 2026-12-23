@@ -53,10 +53,20 @@ const targets = [
   },
   {
     ...common,
-    entryPoints: { index: 'src/ui/index.ts', settings: 'src/ui/settings.ts', library: 'src/ui/library.ts' },
+    entryPoints: { index: 'src/ui/index.ts', settings: 'src/ui/settings.ts', library: 'src/ui/library.ts', palette: 'src/ui/palette.ts' },
     outdir: 'dist/ui',
     platform: 'browser',
     format: 'iife',
+    target: 'chrome120',
+  },
+  {
+    // Scripts main injects into web pages (Reader view's article extraction).
+    ...common,
+    entryPoints: { reader: 'src/inject/reader.ts' },
+    outdir: 'dist/inject',
+    platform: 'browser',
+    format: 'iife',
+    globalName: 'BroReader',
     target: 'chrome120',
   },
 ];

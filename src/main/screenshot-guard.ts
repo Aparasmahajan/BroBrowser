@@ -27,10 +27,12 @@ export class ScreenshotGuard {
   private known = new Set<string>();
   private active = new Set<string>();
   private hiddenByGuard = false;
+  /** The windows the guard hid (only those come back). */
+  private hidden: BrowserWindow[] = [];
 
   readonly supported = process.platform === 'linux';
 
-  constructor(private readonly win: BrowserWindow) {}
+  constructor(private readonly windows: () => BrowserWindow[]) {}
 
   setEnabled(on: boolean): void {
     if (on) this.start();
@@ -103,9 +105,10 @@ export class ScreenshotGuard {
         clearTimeout(this.showTimer);
         this.showTimer = null;
       }
-      if (!this.hiddenByGuard && !this.win.isDestroyed() && this.win.isVisible()) {
-        this.win.hide();
-        this.hiddenByGuard = true;
+      if (!this.hiddenByGuard) {
+        this.hidden = this.windows().filter((w) => !w.isDestroyed() && w.isVisible());
+        for (const w of this.hidden) w.hide();
+        this.hiddenByGuard = this.hidden.length > 0;
       }
     } else if (this.hiddenByGuard && !this.showTimer) {
       this.showTimer = setTimeout(() => {
@@ -120,6 +123,7 @@ export class ScreenshotGuard {
     this.hiddenByGuard = false;
     // showInactive: don't steal focus back from whatever the user is doing. The
     // window's own always-on-top state (overlay mode) survives hide/show.
-    if (!this.win.isDestroyed()) this.win.showInactive();
+    for (const w of this.hidden) if (!w.isDestroyed()) w.showInactive();
+    this.hidden = [];
   }
 }

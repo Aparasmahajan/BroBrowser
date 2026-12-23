@@ -19,6 +19,7 @@
     "dist:linux": "npm run build && electron-builder --linux"
   },
   "devDependencies": {
+    "@mozilla/readability": "^0.6.0",
     "@types/node": "^22.7.0",
     "electron": "https://github.com/castlabs/electron-releases/archive/refs/tags/v44.5.1%2Bwvcus.tar.gz",
     "electron-builder": "^25.1.8",
