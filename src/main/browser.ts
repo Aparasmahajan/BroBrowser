@@ -15,6 +15,8 @@ import { Profiles, DEFAULT_PROFILE } from './profiles';
 import { DownloadManager } from './downloads';
 import { OfflineManager } from './offline';
 import { VideoTools } from './video-tools';
+import { CleanShare } from './clean-share';
+import { ScreenshotGuard } from './screenshot-guard';
 import { showTabContextMenu, showUiContextMenu } from './context-menu';
 import { Event, type FindPayload, type LibraryView, type OfflineWhat, type Prefs, type ProfilesState } from '../shared/ipc-contract';
 import type { CustomShortcut } from '../shared/shortcuts';
@@ -40,6 +42,7 @@ const DEFAULT_PREFS: Prefs = {
   torrents: true,
   videoQuality: 720,
   videoSubtitles: true,
+  screenshotGuard: false,
 };
 /** "Save for offline" quality choices: max height, 0 = best, -1 = audio only. */
 const VIDEO_QUALITIES: [number, string][] = [
@@ -79,6 +82,8 @@ export class Browser {
   readonly downloads: DownloadManager;
   readonly videoTools: VideoTools;
   readonly offline: OfflineManager;
+  readonly cleanShare: CleanShare;
+  readonly screenshotGuard: ScreenshotGuard;
 
   private open: WebContentsView | null = null;
   private lastFind = '';
@@ -130,6 +135,8 @@ export class Browser {
       (partition) => (partition ? session.fromPartition(partition) : session.defaultSession),
     );
     this.videoTools = new VideoTools(send);
+    this.cleanShare = new CleanShare(win, send);
+    this.screenshotGuard = new ScreenshotGuard(win);
     this.offline = new OfflineManager(
       send,
       () => this.getPrefs(),
@@ -215,13 +222,17 @@ export class Browser {
 
     this.chrome.webContents.once('did-finish-load', () => {
       const last = this.sessions.getLast();
-      if (this.getPrefs().startup === 'restore' && last.tabs.length) {
-        this.tabs.restore(last.tabs, last.active);
-      } else {
-        this.tabs.newTab();
-      }
+      const restoring = this.getPrefs().startup === 'restore' && last.tabs.length > 0;
+      if (restoring) this.tabs.restore(last.tabs, last.active);
+      // Links Bro was launched with (default browser, `bro-browser <url>`).
+      const launch = this.pendingUrls ?? [];
+      this.pendingUrls = null;
+      for (const url of launch) this.tabs.newTab(url);
+      if (!restoring && !launch.length) this.tabs.newTab();
       this.layout();
       win.show();
+      this.cleanShare.markWindow(); // tag the window so Linux clean-share can exclude it
+      this.screenshotGuard.setEnabled(this.getPrefs().screenshotGuard); // Linux: off by default
       void this.adblock.init();      // async: filter lists load in the background
       void this.extensions.init();   // async: Web Store + restore installed extensions
       this.downloads.init();         // continue downloads interrupted by the last exit
@@ -496,6 +507,20 @@ export class Browser {
     this.tabs.restore(s.tabs, 0);
   }
 
+  /** URLs handed over before the first tab exists; null once the window has loaded. */
+  private pendingUrls: string[] | null = [];
+
+  /** Open external links (command line, another app clicking a link) in new tabs. */
+  openUrls(urls: string[]): void {
+    if (!urls.length) return;
+    if (this.pendingUrls) {
+      this.pendingUrls.push(...urls);
+      return;
+    }
+    this.closeOverlay();
+    for (const url of urls) this.tabs.newTab(url);
+  }
+
   private autosave(): void {
     if (this.closing) return;
     this.sessions.setLast(this.tabs.snapshot());
@@ -539,8 +564,10 @@ export class Browser {
     if (typeof p.torrents === 'boolean') next.torrents = p.torrents;
     if (typeof p.videoQuality === 'number' && VIDEO_QUALITIES.some(([q]) => q === p.videoQuality)) next.videoQuality = p.videoQuality;
     if (typeof p.videoSubtitles === 'boolean') next.videoSubtitles = p.videoSubtitles;
+    if (typeof p.screenshotGuard === 'boolean') next.screenshotGuard = p.screenshotGuard;
     this.prefs.set(next);
     this.send(Event.PrefsChanged, next);
+    this.screenshotGuard.setEnabled(next.screenshotGuard); // Linux screenshot guard on/off
     this.downloads.schedule(); // a higher limit starts queued downloads right away
   }
 
@@ -605,6 +632,8 @@ export class Browser {
     this.profiles.flush();
     this.downloads.flush();
     this.offline.flush();
+    this.cleanShare.dispose();
+    this.screenshotGuard.dispose();
     this.shortcuts.dispose();
   }
 }

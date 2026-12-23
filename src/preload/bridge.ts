@@ -6,6 +6,7 @@ import {
   type NavigatePayload,
   type TabState,
   type AdblockStats,
+  type CleanShareState,
   type Bookmark,
   type HistoryEntry,
   type SearchConfig,
@@ -37,6 +38,7 @@ const api: BroApi = {
   getCaptureHidden: () => ipcRenderer.invoke(Channel.GetCaptureHidden),
   setOverlayMode: (on) => ipcRenderer.send(Channel.SetOverlayMode, on),
   getOverlayMode: () => ipcRenderer.invoke(Channel.GetOverlayMode),
+  getCleanShare: () => ipcRenderer.invoke(Channel.GetCleanShare),
 
   newTab: (url) => ipcRenderer.send(Channel.TabNew, url),
   closeTab: (id) => ipcRenderer.send(Channel.TabClose, id),
@@ -122,6 +124,7 @@ const api: BroApi = {
   onOpacityChanged: (cb) => on<number>(Event.OpacityChanged, cb),
   onCaptureHiddenChanged: (cb) => on<boolean>(Event.CaptureHiddenChanged, cb),
   onOverlayModeChanged: (cb) => on<boolean>(Event.OverlayModeChanged, cb),
+  onCleanShareChanged: (cb) => on<CleanShareState>(Event.CleanShareChanged, cb),
   onMaximizedChanged: (cb) => on<boolean>(Event.MaximizedChanged, cb),
   onTabsChanged: (cb) => on<TabState[]>(Event.TabsChanged, cb),
   onFocusOmnibox: (cb) => on<void>(Event.FocusOmnibox, () => cb()),

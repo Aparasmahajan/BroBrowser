@@ -37,7 +37,8 @@ out of the box, and **supports Chrome Web Store extensions**.
 | **Keyboard shortcuts** | Every shortcut is **rebindable** in Settings, groups switch on/off, a **master switch** cuts off chosen groups at once, and **your own shortcuts** open a site or search — in-app or system-wide. |
 | **Chrome extensions** | Install from the **Chrome Web Store** (🧩 button → chromewebstore.google.com), toolbar action icons, installed extensions restored on launch. |
 | **Your data** | Export/import one `.json` backup (bookmarks, history, sessions, shortcuts, search engines, startup choice); clear history, cookies, cache. |
-| **Cross-platform** | One codebase for Windows 11 and macOS. |
+| **Cross-platform** | One codebase for Windows 11, macOS and Linux. (On Windows/macOS the window is excluded from capture directly; on Linux use **Clean screen share** — see below.) |
+| **Screen-share hiding (Linux)** | Linux has no exclude-from-capture, so Bro ships four tools: **clean-share window** (`Ctrl+Shift+M`, share "Bro Clean Screen"), a **screenshot guard** (Settings → Privacy, off by default), a **Wayland ScreenCast portal**, and an **Xephyr stage** for "Entire screen". See [docs/LINUX.md](docs/LINUX.md) for setup and dependencies. |
 
 ---
 
@@ -130,6 +131,7 @@ The script uses `py`/`python` when there is one, otherwise sets up a private Pyt
 npm run pack       # unpacked app in release/ (fast, no installer)
 npm run dist:win   # Windows NSIS installer + portable .exe
 npm run dist:mac   # macOS .dmg + .zip (must run on a Mac; signing/notarization via env)
+npm run dist:linux # Linux AppImage (portable; runs on Kali, Ubuntu, Mint, …)
 ```
 
 Config is in [`electron-builder.yml`](./electron-builder.yml). Packaging VMP-signs the app
@@ -137,7 +139,10 @@ Config is in [`electron-builder.yml`](./electron-builder.yml). Packaging VMP-sig
 needs an Apple Developer account (`APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`,
 `APPLE_TEAM_ID` + flip `notarize`). Auto-update (`electron-updater`) reads the
 `publish` config — point it at your real release host before shipping. Add app
-icons at `build/icon.ico` / `build/icon.icns` and uncomment the `icon` lines.
+icons at `build/icon.ico` / `build/icon.icns` / `build/icon.png` (Linux) and
+uncomment the `icon` lines. The Linux target is AppImage (no `maintainer`
+needed); to also build a `.deb`, add it to the `linux.target` list and set a
+`maintainer` in `electron-builder.yml`.
 
 **Windows without Developer Mode:** electron-builder's `winCodeSign` archive
 contains macOS symlinks that a normal user can't create, so packaging fails with

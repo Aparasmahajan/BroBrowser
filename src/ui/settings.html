@@ -68,6 +68,30 @@
               screen recorders). It does <strong>not</strong> hide from a phone camera or an
               HDMI capture card. Only record or share meetings where you have consent.
             </p>
+            <div class="row" id="clean-share-row" hidden>
+              <div class="row-label">
+                <strong>Clean screen share</strong>
+                <small id="clean-share-detail"></small>
+              </div>
+              <button id="clean-share-pill" class="pill" role="switch" aria-checked="false" aria-label="Clean screen share">
+                <span class="dot"></span><span id="clean-share-text">OFF</span>
+              </button>
+            </div>
+            <p class="note" id="clean-share-note" hidden>
+              On Linux, <code>setContentProtection</code> can't exclude a window from capture.
+              Instead, turn this on and, in your meeting, share the window named
+              <strong>“Bro Clean Screen”</strong> (a window, not “Entire screen”): viewers see your
+              desktop with Bro left out, while you still see Bro normally.
+            </p>
+            <div class="row" id="shot-guard-row" hidden>
+              <div class="row-label">
+                <strong>Hide Bro during screenshots</strong>
+                <small id="shot-guard-detail">Off — screenshot tools capture Bro like any window</small>
+              </div>
+              <button id="shot-guard-pill" class="pill" role="switch" aria-checked="false" aria-label="Hide Bro during screenshots">
+                <span class="dot"></span><span id="shot-guard-text">OFF</span>
+              </button>
+            </div>
             <div class="row">
               <div class="row-label">
                 <strong>Block ads and trackers</strong>

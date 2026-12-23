@@ -49,6 +49,7 @@ export const COMMANDS = [
   { id: 'stealth.opacityReset', label: 'Reset opacity to solid', group: 'brobrowsing', keys: ['CommandOrControl+Shift+\\'] },
   { id: 'stealth.toggleOverlay', label: 'Overlay mode (click-through + on top)', group: 'brobrowsing', keys: ['CommandOrControl+Shift+O'] },
   { id: 'stealth.bossKey', label: 'Boss key: hide / show Bro instantly', group: 'brobrowsing', keys: ['CommandOrControl+Alt+B'] },
+  { id: 'stealth.cleanShare', label: 'Clean screen share (Linux): share a window without Bro', group: 'brobrowsing', keys: ['CommandOrControl+Shift+M'] },
   { id: 'stealth.toggleSettings', label: 'Open / close Settings', group: 'brobrowsing', keys: ['CommandOrControl+Shift+S'] },
 
   // --- Tabs ----------------------------------------------------------------
