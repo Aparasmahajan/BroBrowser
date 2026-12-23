@@ -1,6 +1,7 @@
 // The single source of truth for every IPC channel name and payload shape.
 // Both the main process and the preload bridge import from here so the two
 // sides can never drift apart.
+import type { DeviceTabs, SyncState } from './sync';
 import type { CommandId, CustomShortcut, ShortcutGroupId, ShortcutsState } from './shortcuts';
 
 /** Renderer → main. */
@@ -134,6 +135,14 @@ export const Channel = {
   ClearOffline: 'off:clear',            // remove finished/failed entries from the list (files stay)
   GetVideoTools: 'vt:get',              // invoke → VideoToolsState
   InstallVideoTools: 'vt:install',      // download (or update) ffmpeg + yt-dlp
+
+  // Sync with the Android app (local network, end-to-end encrypted).
+  GetSync: 'sync:get',                  // invoke → SyncState
+  SetSyncEnabled: 'sync:enable',        // payload: boolean
+  StartPairing: 'sync:pair',            // show a new pairing code
+  StopPairing: 'sync:pair-stop',
+  RemoveSyncDevice: 'sync:remove',      // payload: string (device id)
+  GetRemoteTabs: 'sync:tabs',           // invoke → DeviceTabs[]
 } as const;
 
 /** Main → renderer. */
@@ -164,9 +173,11 @@ export const Event = {
   DownloadsChanged: 'evt:downloads',     // payload: DownloadInfo[]
   OfflineChanged: 'evt:offline',         // payload: OfflineItem[]
   VideoToolsChanged: 'evt:video-tools',  // payload: VideoToolsState
+  SyncChanged: 'evt:sync',               // payload: SyncState
+  RemoteTabsChanged: 'evt:remote-tabs',  // payload: DeviceTabs[]
 } as const;
 
-export type LibraryView = 'bookmarks' | 'history' | 'sessions' | 'downloads' | 'offline';
+export type LibraryView = 'bookmarks' | 'history' | 'sessions' | 'downloads' | 'offline' | 'devices';
 
 /** Colours a profile can take (its tabs get a stripe in it). */
 export const PROFILE_COLORS = ['#4f46e5', '#16a34a', '#ea580c', '#db2777', '#0891b2', '#ca8a04', '#7c3aed', '#64748b'];
@@ -541,6 +552,13 @@ export interface BroApi {
   getVideoTools(): Promise<VideoToolsState>;
   installVideoTools(): void;
 
+  getSync(): Promise<SyncState>;
+  setSyncEnabled(on: boolean): void;
+  startPairing(): void;
+  stopPairing(): void;
+  removeSyncDevice(id: string): void;
+  getRemoteTabs(): Promise<DeviceTabs[]>;
+
   onOpacityChanged(cb: (value: number) => void): () => void;
   onCaptureHiddenChanged(cb: (hidden: boolean) => void): () => void;
   onOverlayModeChanged(cb: (on: boolean) => void): () => void;
@@ -567,6 +585,8 @@ export interface BroApi {
   onDownloadsChanged(cb: (list: DownloadInfo[]) => void): () => void;
   onOfflineChanged(cb: (list: OfflineItem[]) => void): () => void;
   onVideoToolsChanged(cb: (s: VideoToolsState) => void): () => void;
+  onSyncChanged(cb: (s: SyncState) => void): () => void;
+  onRemoteTabsChanged(cb: (list: DeviceTabs[]) => void): () => void;
 
   readonly platform: NodeJS.Platform;
 }

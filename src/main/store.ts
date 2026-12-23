@@ -1,5 +1,5 @@
 import { app } from 'electron';
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, renameSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
@@ -11,12 +11,19 @@ export class JsonStore<T> {
   private data: T;
   private readonly file: string;
   private timer: NodeJS.Timeout | null = null;
+  /** Nothing readable was on disk at startup (first run, or a lost / damaged file). */
+  readonly fresh: boolean = false;
 
   constructor(name: string, fallback: T) {
     const dir = join(app.getPath('userData'), 'data');
     mkdirSync(dir, { recursive: true });
     this.file = join(dir, `${name}.json`);
-    this.data = this.read(fallback);
+    try {
+      this.data = JSON.parse(readFileSync(this.file, 'utf8')) as T;
+    } catch {
+      this.data = fallback;
+      this.fresh = true;
+    }
   }
 
   get(): T {
@@ -32,14 +39,6 @@ export class JsonStore<T> {
     this.set(fn(this.data));
   }
 
-  private read(fallback: T): T {
-    try {
-      return JSON.parse(readFileSync(this.file, 'utf8')) as T;
-    } catch {
-      return fallback;
-    }
-  }
-
   private scheduleWrite(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => this.flush(), 400);
@@ -51,7 +50,10 @@ export class JsonStore<T> {
       this.timer = null;
     }
     try {
-      writeFileSync(this.file, JSON.stringify(this.data));
+      // Written beside it, then swapped in: a crash mid-write can't leave half a file.
+      const tmp = `${this.file}.tmp`;
+      writeFileSync(tmp, JSON.stringify(this.data), { mode: 0o600 });
+      renameSync(tmp, this.file);
     } catch (e) {
       console.error(`[store] failed to write ${this.file}`, e);
     }

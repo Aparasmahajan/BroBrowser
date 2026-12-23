@@ -94,7 +94,7 @@ const isStartUrl = (url: string) => url.startsWith('file://') && url.includes('s
 
 /** Bro's Library (Downloads, Offline, History…) as a page in a tab, like chrome://downloads. */
 const LIBRARY_URL = pathToFileURL(join(__dirname, '../ui/library.html')).href;
-const LIBRARY_VIEWS = ['downloads', 'offline', 'history', 'bookmarks', 'sessions'];
+const LIBRARY_VIEWS = ['downloads', 'offline', 'history', 'bookmarks', 'sessions', 'devices'];
 const isLibraryUrl = (url: string) => url.startsWith(LIBRARY_URL);
 export const libraryAddress = (view: string) => `bro://${view}`;
 /** What the address bar shows: bro://offline instead of a long file:// path. */

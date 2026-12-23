@@ -20,8 +20,16 @@ _Nothing right now._
 - [ ] **Licensing** — `electron-chrome-extensions` is GPL-3.0 (matters if distributed). The
   ffmpeg build Bro downloads at runtime is GPL too (fetched by the user, not shipped in Bro).
 
+- [ ] **Android: signing key** — release APKs are signed with this machine's debug key until
+  `android/keystore.properties` exists. Make the key before giving the app to anyone else: changing
+  it later means uninstalling first.
+- [ ] **Android: distribution** — the yt-dlp library is GPL-3.0, and Google Play doesn't take apps that
+  download from YouTube.
+
 ## Not built
 
+- [ ] **Android: targetSdk 37** — needs the local-network permission flow for sync first.
+- [ ] **Android: torrents** — magnet links are passed to another app.
 - [ ] **`chrome.webNavigation` for extensions** — missing in `electron-chrome-extensions`;
   uBlock (installed in the dev profile) logs errors because of it. Reinstalling
   the extension does not help. Could be shimmed from `webContents` navigation events.
@@ -83,6 +91,8 @@ _Nothing right now._
 
 ## Done
 
+- [x] 2026-12-23 **Bro for Android** ([README](../android/README.md)) and **sync** ([SYNC.md](./SYNC.md)): Settings →
+  Sync with phone (QR code), Library → Other devices, tab menu → Send to phone.
 
 - [x] 2026-10-13 Chrome-style Settings and Library/Downloads pages (header search, side nav, cards,
   switches; downloads grouped by day with file-type tiles, priority menu, "New download" box for

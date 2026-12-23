@@ -22,6 +22,7 @@ import {
   type OfflineItem,
   type VideoToolsState,
 } from '../shared/ipc-contract';
+import type { DeviceTabs, SyncState } from '../shared/sync';
 import type { ShortcutsState } from '../shared/shortcuts';
 
 function on<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -142,6 +143,13 @@ const api: BroApi = {
   getVideoTools: () => ipcRenderer.invoke(Channel.GetVideoTools) as Promise<VideoToolsState>,
   installVideoTools: () => ipcRenderer.send(Channel.InstallVideoTools),
 
+  getSync: () => ipcRenderer.invoke(Channel.GetSync) as Promise<SyncState>,
+  setSyncEnabled: (on) => ipcRenderer.send(Channel.SetSyncEnabled, on),
+  startPairing: () => ipcRenderer.send(Channel.StartPairing),
+  stopPairing: () => ipcRenderer.send(Channel.StopPairing),
+  removeSyncDevice: (id) => ipcRenderer.send(Channel.RemoveSyncDevice, id),
+  getRemoteTabs: () => ipcRenderer.invoke(Channel.GetRemoteTabs) as Promise<DeviceTabs[]>,
+
   onOpacityChanged: (cb) => on<number>(Event.OpacityChanged, cb),
   onCaptureHiddenChanged: (cb) => on<boolean>(Event.CaptureHiddenChanged, cb),
   onOverlayModeChanged: (cb) => on<boolean>(Event.OverlayModeChanged, cb),
@@ -168,6 +176,8 @@ const api: BroApi = {
   onDownloadsChanged: (cb) => on<DownloadInfo[]>(Event.DownloadsChanged, cb),
   onOfflineChanged: (cb) => on<OfflineItem[]>(Event.OfflineChanged, cb),
   onVideoToolsChanged: (cb) => on<VideoToolsState>(Event.VideoToolsChanged, cb),
+  onSyncChanged: (cb) => on<SyncState>(Event.SyncChanged, cb),
+  onRemoteTabsChanged: (cb) => on<DeviceTabs[]>(Event.RemoteTabsChanged, cb),
 
   platform: process.platform,
 };

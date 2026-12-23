@@ -23,6 +23,7 @@ import { Palette } from './palette';
 import { WebPanels } from './panels';
 import { extractArticle, readerUrl } from './reader';
 import { togglePip } from './pip';
+import { SyncManager } from './sync/manager';
 import {
   Event,
   GROUP_COLORS,
@@ -160,6 +161,7 @@ export class Browser {
   readonly cleanShare: CleanShare;
   readonly screenshotGuard: ScreenshotGuard;
   readonly panels: WebPanels;
+  readonly sync: SyncManager;
   private readonly sleepTimer: NodeJS.Timeout;
   private readonly menuDeps: ContextMenuDeps;
 
@@ -276,6 +278,25 @@ export class Browser {
       },
     });
 
+    // Sync with the Android app (off until switched on in Settings).
+    this.sync = new SyncManager({
+      emit: send,
+      profiles: this.profiles,
+      sessions: this.sessions,
+      search: this.search,
+      panels: this.panels,
+      library: (id) => this.libraryFor(id),
+      openTabs: () => this.snapshotAll(),
+      profilesChanged: () => {
+        this.send(Event.ProfilesChanged, this.profilesState());
+        for (const w of this.wins) this.sendTo(w, Event.TabsChanged, w.tabs.list());
+      },
+      openSent: (tabs, from) => {
+        for (const t of tabs) this.tabs.newTab(t.url, { background: true });
+        this.notice(tabs.length === 1 ? `Page from ${from} opened in a new tab` : `${tabs.length} pages from ${from} opened in new tabs`);
+      },
+    });
+
     // Sleeping tabs: every minute, unload background tabs unused for the chosen time.
     this.sleepTimer = setInterval(() => {
       for (const w of this.wins) w.tabs.sleepIdle(this.getPrefs().tabSleepMinutes);
@@ -299,6 +320,7 @@ export class Browser {
       void this.extensions.init();   // async: Web Store + restore installed extensions
       this.downloads.init();         // continue downloads interrupted by the last exit
       this.offline.init();           // …and offline saves
+      this.sync.init();              // phones can sync again
     });
   }
 
@@ -1014,6 +1036,7 @@ export class Browser {
           ? { label: 'Open in split view with current tab', click: () => tabs.splitWith(active.id, id) }
           : { label: 'Open in split view', ...keys('tab.split'), click: () => tabs.toggleSplit() },
       { label: 'Put to sleep', ...keys('tab.sleep'), enabled: !state.active && !state.sleeping && partner == null, click: () => tabs.sleep(id) },
+      ...this.sendToMenu(state.private ? '' : state.url, state.title),
       { type: 'separator' },
       { label: 'Close', ...keys('tab.close'), click: () => tabs.closeTab(id) },
       { label: 'Close other tabs', enabled: list.some((t) => t.id !== id && !t.pinned), click: () => tabs.closeOthers(id) },
@@ -1022,6 +1045,17 @@ export class Browser {
       { label: 'Reopen closed tab', ...keys('tab.reopenClosed'), enabled: tabs.canReopen, click: () => tabs.reopenClosed() },
     ];
     Menu.buildFromTemplate(template).popup({ window: this.mw.win });
+  }
+
+  /** "Send to Pixel 9": a page to a paired phone, which opens it the next time it syncs. */
+  private sendToMenu(url: string, title: string): MenuItemConstructorOptions[] {
+    if (!/^https?:/i.test(url)) return [];
+    return this.sync.devices().map((d) => ({
+      label: `Send to ${d.name}`,
+      click: () => {
+        if (this.sync.sendTab(d.id, url, title)) this.notice(`Sent. It opens on ${d.name} the next time Bro is open there.`);
+      },
+    }));
   }
 
   /** Put a tab in a new group and let the user name it straight away (Chrome does this). */
@@ -1421,6 +1455,7 @@ export class Browser {
 
   /** Persist pending writes and release global hotkeys (window closed / app quitting). */
   flush(): void {
+    this.sync.dispose();
     this.settingsCfg.flush();
     this.prefs.flush();
     for (const lib of this.libraries.values()) lib.flush();

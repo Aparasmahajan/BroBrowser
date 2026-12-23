@@ -16,6 +16,8 @@ import {
   type SavedSession,
 } from '../shared/ipc-contract';
 
+import type { DeviceTabs } from '../shared/sync';
+
 const bro = window.bro;
 const $ = <T extends HTMLElement>(id: string): T => {
   const el = document.getElementById(id);
@@ -51,6 +53,7 @@ let history: HistoryEntry[] = [];
 let sessions: SavedSession[] = [];
 let downloads: DownloadInfo[] = [];
 let offline: OfflineItem[] = [];
+let remoteTabs: DeviceTabs[] = [];
 let profiles: ProfilesState | null = null;
 let prefs: Prefs | null = null;
 let filter = '';
@@ -68,6 +71,7 @@ const viewTabs: Record<LibraryView, HTMLElement> = {
   sessions: $('tab-sessions'),
   downloads: $('tab-downloads'),
   offline: $('tab-offline'),
+  devices: $('tab-devices'),
 };
 const profileNote = $('profile-note');
 $('clear-downloads').addEventListener('click', () => bro.clearDownloads());
@@ -82,6 +86,7 @@ const VIEWS: Record<LibraryView, { title: string; icon: string; search: string }
   sessions: { title: 'Sessions', icon: 'i-tabs', search: 'Search sessions' },
   downloads: { title: 'Downloads', icon: 'i-download', search: 'Search downloads' },
   offline: { title: 'Offline videos', icon: 'i-offline', search: 'Search offline videos' },
+  devices: { title: 'Other devices', icon: 'i-phone', search: 'Search open tabs' },
 };
 
 // --- Header controls -------------------------------------------------------
@@ -237,8 +242,43 @@ function rows(): Row[] {
     }));
 }
 
+/** Tabs open in Bro on paired phones. */
+function renderDevices(): void {
+  const match = (...texts: string[]) => !filter || texts.some((t) => t.toLowerCase().includes(filter));
+  const groups = remoteTabs
+    .map((d) => ({ d, tabs: d.tabs.filter((t) => match(t.title, t.url)) }))
+    .filter((g) => g.tabs.length);
+  setEmpty(
+    !groups.length,
+    filter ? 'No results found.' : 'Tabs open in Bro on your phone appear here. Pair it in Settings → Sync with phone.',
+  );
+  listEl.replaceChildren(
+    ...groups.flatMap(({ d, tabs }) => [
+      h('h3', { className: 'group-title' }, `${d.name} – ${timeAgo(d.ts)}`),
+      h(
+        'div',
+        { className: 'card list-card' },
+        ...tabs.map((t) =>
+          rowEl({
+            title: t.title || prettyUrl(t.url),
+            sub: prettyUrl(t.url),
+            meta: '',
+            ts: d.ts,
+            tooltip: t.url,
+            open: () => {
+              bro.newTab(t.url);
+              bro.closeLibrary();
+            },
+          }),
+        ),
+      ),
+    ]),
+  );
+}
+
 function render(): void {
   renderProfileNote();
+  if (view === 'devices') return renderDevices();
   if (view === 'downloads') return renderDownloads();
   if (view === 'offline') return renderOffline();
   const list = rows();
@@ -696,6 +736,15 @@ void bro.getSessions().then((s) => {
 });
 
 // Opened on a specific view (Ctrl/Cmd+H → History, Ctrl/Cmd+Shift+D → Sessions, bro://downloads …).
+bro.onRemoteTabsChanged((list) => {
+  remoteTabs = list;
+  if (view === 'devices') render();
+});
+void bro.getRemoteTabs().then((list) => {
+  remoteTabs = list;
+  if (view === 'devices') render();
+});
+
 bro.onLibraryView(setView);
 {
   const start = location.hash.slice(1) as LibraryView;

@@ -322,3 +322,11 @@ button.dl-name:hover { text-decoration: underline; }
 .prio[data-p="high"] { color: #c2410c; border-color: color-mix(in srgb, #ea580c 45%, var(--line)); background: color-mix(in srgb, #ea580c 8%, var(--card)); }
 .prio[data-p="low"] { color: var(--muted); border-style: dashed; }
 @media (prefers-color-scheme: dark) { .prio[data-p="high"] { color: #fdba74; } }
+
+/* Sync with phone: the pairing code. */
+.sync-code { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; padding: 16px 20px; border-top: 1px solid var(--border); }
+.sync-code canvas { width: 220px; height: 220px; border-radius: 10px; image-rendering: pixelated; }
+.sync-code-side { flex: 1; min-width: 220px; font-size: 13px; }
+.sync-code-side p { margin: 0 0 8px; }
+.sync-code-side .muted { color: var(--muted); }
+.sync-code-actions { display: flex; gap: 8px; margin-top: 12px; }

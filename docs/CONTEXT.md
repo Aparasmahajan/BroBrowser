@@ -45,6 +45,9 @@ is supported by the code but not built here.
   folder `<downloadDir>/Bro Offline/<title>/` with `page.mhtml` (`webContents.savePage`),
   the videos (yt-dlp, run as a child process), subtitles and a generated `index.html` player.
   State in `data/offline.json` (private-tab saves never). Tools live in `userData/tools`.
+- Sync (`src/main/sync/`, off by default) and the Android app (`android/`, Kotlin + Compose + WebView):
+  [`SYNC.md`](./SYNC.md), [`../android/README.md`](../android/README.md). Reader and YouTube page scripts are shared:
+  after changing `src/inject/` or the reader, run `npm run build:android-assets`.
 
 ## Decisions worth knowing (and why)
 

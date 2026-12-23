@@ -197,6 +197,14 @@ export function registerIpc(browser: Browser): void {
     browser.offline.command(String(p.id), p.action),
   );
   on(Channel.ClearOffline, () => browser.offline.clear());
+  // Sync with the Android app.
+  handle(Channel.GetSync, () => browser.sync.state());
+  on(Channel.SetSyncEnabled, (_e, on: boolean) => browser.sync.setEnabled(!!on));
+  on(Channel.StartPairing, () => browser.sync.startPairing());
+  on(Channel.StopPairing, () => browser.sync.endPairing(true));
+  on(Channel.RemoveSyncDevice, (_e, id: string) => browser.sync.removeDevice(String(id)));
+  handle(Channel.GetRemoteTabs, () => browser.sync.remoteTabs());
+
   handle(Channel.GetVideoTools, () => browser.videoTools.getState());
   on(Channel.InstallVideoTools, () => void browser.videoTools.install().catch(() => {})); // errors land in the state
 }
