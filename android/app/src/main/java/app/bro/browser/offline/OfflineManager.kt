@@ -170,7 +170,8 @@ class OfflineManager(private val b: Browser) {
             addOption("--restrict-filenames")
             addOption("--retries", "10")
             addOption("--fragment-retries", "10")
-            addOption("-N", "4")
+            // yt-dlp counts its limit per connection, so with one there's just one.
+            if (p.downloadSpeedLimit > 0) addOption("--limit-rate", p.downloadSpeedLimit.toString()) else addOption("-N", "4")
             if (playlist) { addOption("--yes-playlist"); addOption("--ignore-errors") } else { addOption("--no-playlist"); addOption("--playlist-items", "1") }
             addOption("-o", File(dir, if (playlist) "%(playlist_index)03d %(title).80B.%(ext)s" else "%(title).80B.%(ext)s").path)
             when (p.videoQuality) {

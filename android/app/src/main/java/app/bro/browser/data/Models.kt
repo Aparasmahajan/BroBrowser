@@ -59,7 +59,29 @@ data class Prefs(
     val videoSubtitles: Boolean = true,
     val tabSleepMinutes: Int = 60, // 0 = never
     val clearOnBossKey: Boolean = false,
+    val appLock: String = "off", // off | private | all
+    val lockAfterMinutes: Int = 0,
+    val httpsFirst: Boolean = true,
+    val cleanLinks: Boolean = true,
+    val hideCookieNotices: Boolean = false,
+    val backgroundPlay: Boolean = false,
+    val translateTo: String = "", // "" = the phone's language
+    val downloadSpeedLimit: Long = 0, // bytes per second for all downloads together, 0 = none
 )
+
+/** What you chose for one site; null = as everywhere. Never synced. */
+@Serializable
+data class SiteSettings(
+    val ads: Boolean? = null, // false = don't block them
+    val js: Boolean? = null,
+    val desktop: Boolean? = null,
+    val textZoom: Int? = null,
+    val camera: Boolean? = null,
+    val microphone: Boolean? = null,
+    val location: Boolean? = null,
+) {
+    val isDefault: Boolean get() = this == SiteSettings()
+}
 
 const val DEFAULT_PROFILE = "default"
 const val HISTORY_CAP = 2000

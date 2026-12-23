@@ -5,6 +5,7 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
+import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import app.bro.browser.data.DEFAULT_PROFILE
@@ -53,6 +54,12 @@ object WebProfiles {
         val p = of(private, profileId)
         (p?.webStorage ?: WebStorage.getInstance()).deleteAllData()
         p?.geolocationPermissions?.clearAll()
+    }
+
+    /** One site's cookies and storage; false if this WebView can't. */
+    fun clearSite(private: Boolean, profileId: String, site: String, done: () -> Unit): Boolean {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) return false
+        return runCatching { WebStorageCompat.deleteBrowsingDataForSite(of(private, profileId)?.webStorage ?: WebStorage.getInstance(), site, done) }.isSuccess
     }
 
     fun clearCookies(private: Boolean, profileId: String) = cookies(private, profileId).run {

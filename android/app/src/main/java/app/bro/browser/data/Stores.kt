@@ -1,6 +1,8 @@
 package app.bro.browser.data
 
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import java.io.File
 import java.util.UUID
 
@@ -59,6 +61,8 @@ class Stores(val dir: File) {
     val last = JsonStore(File(dir, "session-last.json"), LastSession.serializer(), LastSession())
     val search = JsonStore(File(dir, "search.json"), SearchConfig.serializer(), DEFAULT_SEARCH)
     val panels = JsonStore(File(dir, "panels.json"), ListSerializer(WebPanel.serializer()), DEFAULT_PANELS)
+    /** Per-site settings: by site ("example.com"), and by exact host for what a site may use. */
+    val sites = JsonStore(File(dir, "sites.json"), MapSerializer(String.serializer(), SiteSettings.serializer()), emptyMap())
     private val libraries = HashMap<String, Library>()
 
     @Synchronized
@@ -105,7 +109,7 @@ class Stores(val dir: File) {
 
     @Synchronized
     fun flush() {
-        listOf(prefs, profiles, sessions, last, search, panels).forEach { it.flush() }
+        listOf(prefs, profiles, sessions, last, search, panels, sites).forEach { it.flush() }
         libraries.values.forEach { it.flush() }
     }
 }

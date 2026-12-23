@@ -189,6 +189,17 @@ function renderAdblock(s: AdblockStats): void {
   adPill.setAttribute('aria-checked', String(s.enabled));
   adText.textContent = s.enabled ? 'ON' : 'OFF';
   adReload.hidden = !(s.error && !s.loading);
+  $('ad-sites').hidden = s.offSites.length === 0;
+  $('ad-sites-list').replaceChildren(
+    ...s.offSites.map((host) => {
+      const b = document.createElement('button');
+      b.className = 'text-btn';
+      b.textContent = `${host} ✕`;
+      b.title = `Block ads on ${host} again`;
+      b.addEventListener('click', () => bro.allowAds(host, false));
+      return b;
+    }),
+  );
 
   if (s.loading) {
     adDetail.textContent = 'Downloading filter lists…';
@@ -251,6 +262,7 @@ function renderPrefs(p: Prefs): void {
   $<HTMLInputElement>('dl-conn').value = String(p.downloadConnections);
   $('dl-conn-val').textContent = String(p.downloadConnections);
   $<HTMLSelectElement>('dl-max').value = String(p.maxDownloads);
+  $<HTMLSelectElement>('dl-speed').value = String(p.downloadSpeedLimit);
   $('dl-torrents').setAttribute('aria-checked', String(p.torrents));
   $('dl-torrents-text').textContent = p.torrents ? 'ON' : 'OFF';
   $<HTMLSelectElement>('vid-quality').value = String(p.videoQuality);
@@ -313,6 +325,7 @@ $('dl-ask').addEventListener('click', () =>
 const connSlider = $<HTMLInputElement>('dl-conn');
 connSlider.addEventListener('input', () => ($('dl-conn-val').textContent = connSlider.value));
 connSlider.addEventListener('change', () => bro.setPrefs({ downloadConnections: Number(connSlider.value) }));
+$('dl-speed').addEventListener('change', () => bro.setPrefs({ downloadSpeedLimit: Number($<HTMLSelectElement>('dl-speed').value) }));
 $('dl-max').addEventListener('change', () => bro.setPrefs({ maxDownloads: Number($<HTMLSelectElement>('dl-max').value) }));
 $('dl-torrents').addEventListener('click', () =>
   bro.setPrefs({ torrents: $('dl-torrents').getAttribute('aria-checked') !== 'true' }),

@@ -39,8 +39,8 @@ _Nothing right now._
         wait in a queue and start automatically. "Start now" skips the queue.
   - [x] 2026-10-13 Priority per download (High / Normal / Low) — sets the queue order.
   - [ ] Move up/down within a priority; high priority also getting more connections.
-  - [ ] Global speed limit (e.g. cap Bro's downloads at 2 MB/s so browsing stays fast) and
-        optional per-download limit (token bucket in `SegmentedJob`; Chromium-engine items can
+  - [x] 2026-12-24 Global speed limit (Settings → Downloads): files, torrents and yt-dlp.
+  - [ ] Optional per-download limit (`rate-limit.ts` in `SegmentedJob`; Chromium-engine items can
         only be paused/resumed, not throttled; WebTorrent has `throttleDownload`).
   - [x] 2026-10-13 Pause all / Resume all.  [ ] “Start queued downloads at a set time” (scheduler).
 
@@ -90,6 +90,9 @@ _Nothing right now._
   only `winCodeSign-2.6.0` is needed.
 
 ## Done
+
+- [x] 2026-12-24 **Android 1.1**: app lock, background play, listen to a page, translate, per-site settings,
+  https first, clean links, cookie notices, speed limit, widget, tile, voice and QR. Desktop: allow ads per site.
 
 - [x] 2026-12-23 **Bro for Android** ([README](../android/README.md)) and **sync** ([SYNC.md](./SYNC.md)): Settings →
   Sync with phone (QR code), Library → Other devices, tab menu → Send to phone.

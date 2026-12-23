@@ -24,6 +24,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.ScriptHandler
 import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
@@ -35,7 +36,11 @@ import app.bro.browser.data.BroJson
 import app.bro.browser.data.DEFAULT_PROFILE
 import app.bro.browser.data.WebPanel
 import app.bro.browser.data.isWeb
+import app.bro.browser.MainActivity
 import app.bro.browser.downloads.DownloadRequest
+import app.bro.browser.media.Controls
+import app.bro.browser.media.PageMedia
+import app.bro.browser.media.Playing
 import app.bro.browser.web.hostOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -51,6 +56,7 @@ import java.security.SecureRandom
 internal class Pages(private val b: Browser) {
     private val cosmeticJs by lazy { asset("cosmetic.js") }
     private val youtubeJs by lazy { asset("youtube.js") }
+    private val mediaJs by lazy { asset("media.js") }
     private val readerJs by lazy { asset("reader.js") }
     private val readerHtml by lazy { asset("reader.html") }
     private val shieldScripts = java.util.WeakHashMap<WebView, ScriptHandler>()
@@ -83,20 +89,33 @@ internal class Pages(private val b: Browser) {
         }
     }
 
-    fun applySettings(s: WebSettings) {
-        s.textZoom = b.prefs.textZoom
+    /** Bro's settings and this site's own, for the page about to load. Returns whether its kind (phone / computer) changed. */
+    fun applySite(web: WebView, tab: Tab, url: String): Boolean {
+        if (web.settings.allowFileAccess) return false // a saved page keeps its scripts off
+        val s = b.site(url, tab.private)
+        web.settings.javaScriptEnabled = s.js != false
+        applySettings(web.settings, s.textZoom)
+        applyShield(web, b.adblock.enabled && s.ads != false)
+        val desktop = s.desktop ?: tab.desktop
+        if ((web.settings.userAgentString == desktopUserAgent) == desktop) return false
+        applyUserAgent(web, desktop)
+        return true
+    }
+
+    fun applySettings(s: WebSettings, zoom: Int? = null) {
+        s.textZoom = zoom ?: b.prefs.textZoom
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, b.prefs.darkPages)
     }
 
     /** The YouTube shield follows the ad-block switch (from the next page load). */
-    fun applyShield(web: WebView) {
+    fun applyShield(web: WebView, on: Boolean = b.adblock.enabled) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
         val have = shieldScripts[web]
-        if (b.adblock.enabled && have == null) {
+        if (on && have == null) {
             shieldScripts[web] = WebViewCompat.addDocumentStartJavaScript(
                 web, youtubeJs, setOf("https://youtube.com", "https://*.youtube.com", "https://youtube-nocookie.com", "https://*.youtube-nocookie.com"),
             )
-        } else if (!b.adblock.enabled && have != null) {
+        } else if (!on && have != null) {
             have.remove()
             shieldScripts.remove(web)
         }
@@ -129,7 +148,8 @@ internal class Pages(private val b: Browser) {
             WebSettingsCompat.setRequestedWithHeaderOriginAllowList(web.settings, emptySet())
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addWebMessageListener(web, "__broShield", setOf("*")) { _, message, origin, _, reply ->
+            WebViewCompat.addWebMessageListener(web, "__broShield", setOf("*")) { view, message, origin, _, reply ->
+                if (b.adsAllowed(view.url.orEmpty(), private)) return@addWebMessageListener
                 val text = message.data ?: return@addWebMessageListener
                 val names = if (text == "init") null else runCatching { BroJson.decodeFromString(ListSerializer(String.serializer()), text) }.getOrNull() ?: return@addWebMessageListener
                 val css = b.adblock.cosmetics(origin.toString() + "/", names)
@@ -149,14 +169,16 @@ internal class Pages(private val b: Browser) {
         val p = WebProfiles.of(private, profileId) ?: return
         if (!wiredWorkers.add(p.name)) return
         p.serviceWorkerController.setServiceWorkerClient(object : ServiceWorkerClient() {
-            override fun shouldInterceptRequest(request: WebResourceRequest) = b.adblock.check(request, null)
+            override fun shouldInterceptRequest(request: WebResourceRequest) = if (b.adsAllowed(request.requestHeaders["Referer"].orEmpty(), private)) null else b.adblock.check(request, null)
         })
     }
 
     fun create(tab: Tab, localFiles: Boolean = false): TabView {
         val v = base(tab.private, tab.profileId, tab.desktop, localFiles)
         val web = v.web
-        web.webViewClient = Client(tab, v)
+        web.webViewClient = Client(tab, v, localFiles)
+        web.staysAwake = { b.staysAwake(tab) }
+        if (!localFiles) watchMedia(tab, web)
         web.webChromeClient = Chrome(tab)
         web.setFindListener { active, count, _ -> tab.findActive = if (count == 0) 0 else active + 1; tab.findCount = count }
         web.setDownloadListener { url, _, disposition, mime, size ->
@@ -170,6 +192,31 @@ internal class Pages(private val b: Browser) {
         web.setOnLongClickListener { longPress(tab, web) }
         if (tab.muted) b.setMuted(tab, true)
         return v
+    }
+
+    /** Learn what plays in the page (any frame), and be able to pause it from the notification. */
+    @SuppressLint("RequiresFeature") // checked first
+    private fun watchMedia(tab: Tab, web: WebView) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        WebViewCompat.addWebMessageListener(web, "__broMedia", setOf("*")) { _, message, _, _, reply ->
+            val m = runCatching { BroJson.decodeFromString(PageMedia.serializer(), message.data.orEmpty()) }.getOrNull() ?: return@addWebMessageListener
+            val now = b.playing
+            val mine = now?.source is FrameControls && now.source.frame === reply
+            if (!m.playing && !mine) return@addWebMessageListener // something else is what you hear
+            if (m.playing && now?.spoken == true && now.on) b.speaker.pause()
+            val c = if (mine) now!!.source as FrameControls else FrameControls(reply)
+            b.playing = Playing(tab.id, m.title.take(200).ifBlank { tab.label }, m.artist.take(100).ifBlank { hostOf(tab.url).removePrefix("www.") }, m.playing, tab.private, m.pos, m.dur, source = c, controls = c)
+        }
+        WebViewCompat.addDocumentStartJavaScript(web, mediaJs, setOf("*"))
+    }
+
+    @SuppressLint("RequiresFeature")
+    private class FrameControls(val frame: JavaScriptReplyProxy) : Controls {
+        private fun say(text: String) { runCatching { frame.postMessage(text) } }
+        override fun play() = say("play")
+        override fun pause() = say("pause")
+        override fun step(by: Int) = say("by ${by * 10}")
+        override fun seek(ms: Long) = say("to ${ms / 1000.0}")
     }
 
     /** A sidebar panel: its links open as normal tabs. */
@@ -221,14 +268,34 @@ internal class Pages(private val b: Browser) {
 
     // --- A tab's page ------------------------------------------------------------------
 
-    private inner class Client(private val tab: Tab, private val v: TabView) : WebViewClient() {
+    /** The secure address didn't answer: say so, and offer the old one. */
+    fun noSecurePage(tab: Tab, host: String, url: String) {
+        tab.upgraded = null
+        tab.loading = false
+        tab.error = PageError(url, "$host has no secure page", "Bro asked for the encrypted version and didn’t get one. Without it, anyone on the network can read or change what you see and type there.", "Fine for reading. Don’t type passwords or card numbers.") {
+            b.allowPlain(host)
+            b.load(tab, "http" + url.removePrefix("https"))
+        }
+    }
+
+    private inner class Client(private val tab: Tab, private val v: TabView, private val local: Boolean) : WebViewClient() {
         /** For shouldInterceptRequest, which runs on other threads. */
         @Volatile private var pageUrl = tab.url
         private val trustedOnce = HashSet<String>()
 
         override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
             val url = req.url.toString()
-            if (isWeb(url)) return false
+            if (isWeb(url)) {
+                if (!req.isForMainFrame || local) return false
+                val host = hostOf(url)
+                // The site itself sends secure visitors back to http: insisting would go round in circles.
+                if (req.isRedirect && url.startsWith("http://", true) && tab.upgraded == host) b.allowPlain(host)
+                val to = b.address(url, tab)
+                val other = applySite(view, tab, to)
+                if (to == url && !other) return false
+                b.load(tab, to, ready = true)
+                return true
+            }
             if (!req.isForMainFrame && !req.hasGesture()) return true
             val scheme = req.url.scheme?.lowercase()
             return when (scheme) {
@@ -249,6 +316,18 @@ internal class Pages(private val b: Browser) {
             tab.media.clear()
             tab.blocked = 0
             nav(view)
+            // Back and forward skip shouldOverrideUrlLoading: the site's settings come in here.
+            if (!local && isWeb(url)) {
+                val js = view.settings.javaScriptEnabled
+                val s = b.site(url, tab.private)
+                applySettings(view.settings, s.textZoom)
+                applyShield(view, b.adblock.enabled && s.ads != false)
+                if (js != (s.js != false)) { view.settings.javaScriptEnabled = !js; view.reload() }
+            }
+        }
+
+        override fun onPageCommitVisible(view: WebView, url: String) {
+            if (tab.error == null && hostOf(url) == tab.upgraded) tab.upgraded = null // not for a page that was on its way out
         }
 
         override fun onPageFinished(view: WebView, url: String) {
@@ -271,7 +350,7 @@ internal class Pages(private val b: Browser) {
         }
 
         override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
-            val blocked = b.adblock.check(req, pageUrl)
+            val blocked = if (b.adsAllowed(pageUrl, tab.private)) null else b.adblock.check(req, pageUrl)
             if (blocked != null) {
                 Browser.main.post { tab.blocked++ }
                 return blocked
@@ -295,6 +374,7 @@ internal class Pages(private val b: Browser) {
                 else -> "This page didn’t load" to error.description.toString()
             }
             if (error.description.toString().contains("ERR_ABORTED")) return
+            if (tab.upgraded == host && error.errorCode != ERROR_HOST_LOOKUP) { v.isRefreshing = false; return noSecurePage(tab, host, url) }
             tab.loading = false
             v.isRefreshing = false
             tab.error = PageError(url, title, detail)
@@ -305,6 +385,7 @@ internal class Pages(private val b: Browser) {
             if (host in trustedOnce) return handler.proceed()
             handler.cancel()
             if (hostOf(view.url ?: tab.url) != host && error.url != tab.url) return // a part of the page: just leave it out
+            if (tab.upgraded == host) return noSecurePage(tab, host, error.url)
             val why = when (error.primaryError) {
                 SslError.SSL_EXPIRED -> "Its security certificate has expired."
                 SslError.SSL_IDMISMATCH -> "Its security certificate belongs to another site."
@@ -373,18 +454,30 @@ internal class Pages(private val b: Browser) {
                     else -> null
                 }
             }
+            val ok = b.allowed(request.origin.toString(), tab.private)
             val drm = request.resources.filter { it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID }
             if (needs.isEmpty()) return if (drm.isNotEmpty()) request.grant(drm.toTypedArray()) else request.deny()
-            b.prompts += Prompt.Permission(host, "use your ${needs.joinToString(" and ") { it.first }}", needs.map { it.second }) { ok ->
-                if (ok) request.grant(request.resources) else request.deny()
-            }
+            val answer = { yes: Boolean -> if (yes) request.grant(request.resources) else request.deny() }
+            val known = needs.map { if (it.first == "camera") ok.camera else ok.microphone }
+            if (known.any { it == false }) return answer(false)
+            if (known.all { it == true }) return withAndroid(needs.map { it.second }, answer)
+            b.prompts += Prompt.Permission(host, "use your ${needs.joinToString(" and ") { it.first }}", needs.map { it.second }, { yes: Boolean ->
+                b.setSite(request.origin.toString(), tab.private, exact = true) { s -> s.copy(camera = if (needs.any { it.first == "camera" }) yes else s.camera, microphone = if (needs.any { it.first == "microphone" }) yes else s.microphone) }
+            }.takeIf { !tab.private && !panel }, answer)
         }
 
         override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
-            b.prompts += Prompt.Permission(hostOf(origin), "know your location", listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) {
-                callback.invoke(origin, it, false)
+            val android = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+            val answer = { yes: Boolean -> callback.invoke(origin, yes, false) }
+            when (b.allowed(origin, tab.private).location) {
+                true -> withAndroid(android, answer)
+                false -> answer(false)
+                null -> b.prompts += Prompt.Permission(hostOf(origin), "know your location", android, { yes: Boolean -> b.setSite(origin, tab.private, exact = true) { it.copy(location = yes) } }.takeIf { !tab.private && !panel }, answer)
             }
         }
+
+        /** The site has your yes; Android may still want its own. */
+        private fun withAndroid(names: List<String>, answer: (Boolean) -> Unit) = (b.activity as? MainActivity)?.withPermissions(names, answer) ?: answer(false)
 
         override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
             val host = b.activity as? FileChooserHost ?: return false
@@ -410,6 +503,16 @@ internal class Pages(private val b: Browser) {
             val values = mapOf("lang" to esc(a.lang), "dir" to esc(a.dir.ifBlank { "auto" }), "nonce" to nonce, "title" to esc(a.title), "meta" to meta, "content" to a.content)
             done(Regex("\\{\\{(\\w+)\\}\\}").replace(readerHtml) { values[it.groupValues[1]].orEmpty() })
         }
+    }
+
+    class Text(val title: String, val lang: String, val paragraphs: List<String>)
+
+    /** The article as plain paragraphs, for reading out. */
+    fun text(web: WebView, done: (Text?) -> Unit) = web.evaluateJavascript("(()=>{$readerJs;return BroReader.extract()})()") { json ->
+        val a = runCatching { BroJson.decodeFromString(Article.serializer(), json) }.getOrNull()
+        val body = a?.content.orEmpty().replace(Regex("<(script|style|figure|table|pre|svg)\\b.*?</\\1>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), " ")
+        val lines = android.text.Html.fromHtml(body, android.text.Html.FROM_HTML_MODE_LEGACY).toString().split('\n').map { it.replace('\uFFFC', ' ').replace(Regex("\\[\\d+]"), "").trim() }.filter { l -> l.any(Char::isLetterOrDigit) }
+        done(if (a == null || lines.isEmpty()) null else Text(a.title, a.lang, listOf(a.title).filter { it.isNotBlank() && it != lines[0] } + lines))
     }
 
     // --- blob: downloads -------------------------------------------------------------------

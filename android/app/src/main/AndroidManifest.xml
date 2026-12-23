@@ -5,7 +5,9 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- Only ever used when a site asks and you say yes (camera also for the pairing code). -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -21,6 +23,8 @@
     <!-- "Open in another app" needs to see which app would open a link. -->
     <queries>
         <intent><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="*" /></intent>
+        <!-- The phone's voices, for "Listen to this page". -->
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
     </queries>
 
     <application
@@ -81,5 +85,13 @@
         <activity android:name="com.journeyapps.barcodescanner.CaptureActivity" android:screenOrientation="unspecified" tools:replace="android:screenOrientation" />
 
         <service android:name=".downloads.TransferService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".media.MediaService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
+        <service android:name=".widget.HideTile" android:exported="true" android:icon="@drawable/ic_hide" android:label="@string/hide" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <receiver android:name=".widget.SearchWidget" android:exported="false" android:label="@string/widget_hint">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_search" />
+        </receiver>
     </application>
 </manifest>

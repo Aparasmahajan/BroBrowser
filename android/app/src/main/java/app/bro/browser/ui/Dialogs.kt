@@ -1,6 +1,7 @@
 package app.bro.browser.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
@@ -8,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -16,6 +18,7 @@ import app.bro.browser.browser.Browser
 import app.bro.browser.browser.LinkTarget
 import app.bro.browser.browser.Prompt
 import app.bro.browser.data.isWeb
+import app.bro.browser.web.cleanLink
 import kotlinx.coroutines.launch
 
 /** What pages (and Bro) ask, one question at a time, and the long-press menu. */
@@ -27,8 +30,16 @@ fun Dialogs(b: Browser, act: MainActivity) {
     val cancel: () -> Unit = { done(); p.cancel() }
     key(p) {
         when (p) {
-            is Prompt.Permission -> AlertDialog(cancel, title = { Text("Allow ${p.host}?") }, text = { Text("This site wants to ${p.what}.") },
-                confirmButton = { TextButton({ done(); act.withPermissions(p.android, p.answer) }) { Text("Allow") } }, dismissButton = { TextButton(cancel) { Text("Don’t allow") } })
+            is Prompt.Permission -> {
+                var keep by remember { mutableStateOf(false) }
+                val say = { yes: Boolean -> if (keep) p.remember?.invoke(yes); done(); if (yes) act.withPermissions(p.android, p.answer) else p.answer(false) }
+                AlertDialog(cancel, title = { Text("Allow ${p.host}?") }, text = {
+                    Column {
+                        Text("This site wants to ${p.what}.")
+                        if (p.remember != null) Row(Modifier.fillMaxWidth().padding(top = 8.dp).toggleable(keep, role = Role.Checkbox) { keep = it }, verticalAlignment = Alignment.CenterVertically) { Checkbox(keep, null, Modifier.padding(end = 10.dp, top = 8.dp, bottom = 8.dp)); Text("Remember for this site") }
+                    }
+                }, confirmButton = { TextButton({ say(true) }) { Text("Allow") } }, dismissButton = { TextButton({ say(false) }) { Text("Don’t allow") } })
+            }
             is Prompt.OpenApp -> AlertDialog(cancel, title = { Text("Leave Bro?") }, text = { Text("This link opens in ${p.label}.") },
                 confirmButton = { TextButton({ done(); runCatching { act.startActivity(p.intent) }.onFailure { b.say("Couldn’t open ${p.label}.") } }) { Text("Open") } }, dismissButton = { TextButton(cancel) { Text(if (p.fallback != null) "Stay here" else "Cancel") } })
             is Prompt.HttpAuth -> {
@@ -91,7 +102,7 @@ private fun LinkMenu(b: Browser, act: MainActivity, t: LinkTarget, close: () -> 
         IconRow(Icons.Outlined.FileDownload, "Save link", onClick = run { act.askNotifications(); b.download(t.tab, link!!) })
         IconRow(Icons.Outlined.Share, "Share link", onClick = run { shareText(act, link!!, t.text) })
     }
-    if (link != null) IconRow(Icons.Outlined.ContentCopy, "Copy link", onClick = run { copyText(act, link) })
+    if (link != null) IconRow(Icons.Outlined.ContentCopy, "Copy link", onClick = run { copyText(act, if (b.prefs.cleanLinks) cleanLink(link) else link) })
     if (!t.text.isNullOrBlank()) IconRow(Icons.Outlined.TextFields, "Copy link text", onClick = run { copyText(act, t.text) })
     if (t.image != null) {
         if (link != null) HorizontalDivider(Modifier.padding(vertical = 6.dp))

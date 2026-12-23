@@ -62,9 +62,11 @@ import app.bro.browser.browser.Tab
 import app.bro.browser.data.Prefs
 import app.bro.browser.data.isWeb
 import app.bro.browser.offline.OfflineWhat
+import app.bro.browser.web.cleanLink
 import app.bro.browser.web.displayHost
 import app.bro.browser.web.prettyUrl
 import app.bro.browser.web.resolveInput
+import app.bro.browser.web.untranslated
 import androidx.compose.ui.graphics.Color
 
 @Composable
@@ -73,6 +75,7 @@ fun BrowseScreen(b: Browser, act: MainActivity, prefs: Prefs) {
     var saving by remember(b.active?.id) { mutableStateOf(false) }
     val tab = b.active
     val browsing = b.screen == Screen.Browse
+    var site by remember(b.active?.id, b.active?.url) { mutableStateOf(false) }
 
     BackHandler(browsing) { if (!b.back()) act.moveTaskToBack(true) }
     if (b.pip && b.fullscreen == null) { // only the page, for picture-in-picture
@@ -81,19 +84,21 @@ fun BrowseScreen(b: Browser, act: MainActivity, prefs: Prefs) {
     }
 
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-        val bar = @Composable { Toolbar(b, tab, prefs.barAtBottom) { menu = true } }
+        val bar = @Composable { Toolbar(b, tab, prefs.barAtBottom, { site = true }) { menu = true } }
         if (!prefs.barAtBottom) bar()
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val other = b.split
             if (tab != null && other != null) SplitView(b, tab, other, maxWidth > maxHeight) else if (tab != null) Page(b, tab, Modifier.fillMaxSize())
         }
         if (b.finding && tab != null) FindBar(b, tab)
+        if (b.speaker.tab != null) SpeakBar(b)
         if (prefs.barAtBottom) bar()
     }
 
-    if (b.editingAddress && browsing) AddressEditor(b, tab)
+    if (b.editingAddress && browsing) AddressEditor(b, act, tab)
     b.panel?.let { PanelScreen(b, it) }
     if (menu && tab != null) MainMenu(b, act, tab, { menu = false }) { saving = true }
+    if (site && tab != null && isWeb(tab.url)) SiteSheet(b, tab) { site = false }
     if (saving && tab != null) SaveOfflineSheet(b, act, tab) { saving = false }
     if (b.palette) Palette(b, act)
 }
@@ -101,7 +106,7 @@ fun BrowseScreen(b: Browser, act: MainActivity, prefs: Prefs) {
 // --- Toolbar -------------------------------------------------------------------------------
 
 @Composable
-private fun Toolbar(b: Browser, tab: Tab?, bottom: Boolean, menu: () -> Unit) = Column {
+private fun Toolbar(b: Browser, tab: Tab?, bottom: Boolean, site: () -> Unit, menu: () -> Unit) = Column {
     val c = MaterialTheme.colorScheme
     if (bottom) Progress(tab)
     Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -112,24 +117,23 @@ private fun Toolbar(b: Browser, tab: Tab?, bottom: Boolean, menu: () -> Unit) = 
                 .pointerInput(tab?.id) { // swipe along the bar: next / previous tab
                     var dx = 0f
                     detectHorizontalDragGestures(onDragStart = { dx = 0f }, onDragEnd = { if (dx > 120) b.activateOffset(-1) else if (dx < -120) b.activateOffset(1) }) { _, d -> dx += d }
-                }.padding(start = 12.dp, end = 4.dp),
+                }.padding(end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val url = tab?.url.orEmpty()
-            when {
+            Box(Modifier.fillMaxHeight().width(38.dp).then(if (isWeb(url)) Modifier.clickable(onClickLabel = "Site settings", onClick = site) else Modifier), Alignment.Center) { when {
                 tab?.private == true -> Icon(Icons.Filled.VisibilityOff, "Private tab", Modifier.size(18.dp), tint = c.primary)
                 url.isEmpty() -> Icon(Icons.Filled.Search, null, Modifier.size(18.dp), tint = c.onSurfaceVariant)
                 url.startsWith("https://") -> Icon(Icons.Filled.Lock, "Secure connection", Modifier.size(15.dp), tint = c.onSurfaceVariant)
                 url.startsWith("http://") -> Icon(Icons.Filled.LockOpen, "Not secure", Modifier.size(16.dp), tint = c.error)
                 else -> Icon(Icons.Filled.Description, null, Modifier.size(16.dp), tint = c.onSurfaceVariant)
-            }
+            } }
             val profiles by b.stores.profiles.flow.collectAsState()
             if (tab != null && !tab.private && profiles.profiles.size > 1) {
-                Spacer(Modifier.width(8.dp))
                 val p = b.stores.profile(tab.profileId)
                 Box(Modifier.size(9.dp).clip(CircleShape).background(hexColor(p.color)).semantics { contentDescription = "${p.name} profile" })
+                Spacer(Modifier.width(8.dp))
             }
-            Spacer(Modifier.width(8.dp))
             Text(
                 if (url.isEmpty()) "Search or type a URL" else if (isWeb(url)) displayHost(url) else tab!!.label,
                 Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (url.isEmpty()) c.onSurfaceVariant else c.onSurface, fontSize = 15.sp,
@@ -212,8 +216,8 @@ private fun ErrorPage(b: Browser, tab: Tab, e: PageError) = Column(
         Button({ if (!b.back()) b.home() }) { Text("Go back") }
         if (!sure) TextButton({ sure = true }) { Text("Advanced") }
         else {
-            Text("Only continue if you know why this site’s certificate is wrong.", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodySmall)
-            TextButton(e.canProceed) { Text("Continue to the site (unsafe)", color = MaterialTheme.colorScheme.error) }
+            Text(e.warning, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodySmall)
+            TextButton(e.canProceed) { Text("Continue without protection", color = MaterialTheme.colorScheme.error) }
         }
     }
 }
@@ -321,7 +325,7 @@ private fun LineField(state: TextFieldState, hint: String, label: String, modifi
 // --- Address bar editing -------------------------------------------------------------------------------
 
 @Composable
-private fun AddressEditor(b: Browser, tab: Tab?) {
+private fun AddressEditor(b: Browser, act: MainActivity, tab: Tab?) {
     val start = tab?.url.orEmpty()
     // State-based on purpose: the value/callback kind drops keys typed quickly on a busy phone.
     val text = remember { TextFieldState(start, TextRange(0, start.length)) }
@@ -338,6 +342,7 @@ private fun AddressEditor(b: Browser, tab: Tab?) {
             IconButton({ b.editingAddress = false }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
             LineField(text, "Search or type a URL", "Address and search", Modifier.weight(1f).focusRequester(focus), KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go, autoCorrectEnabled = false)) { go(text.text.toString()) }
             if (now.isNotEmpty()) IconButton({ text.clearText() }) { Icon(Icons.Filled.Close, "Clear") }
+            else { IconButton({ act.voice() }) { Icon(Icons.Outlined.Mic, "Speak") }; IconButton({ act.scanAnything() }) { Icon(Icons.Filled.QrCodeScanner, "Scan a QR code") } }
         }
         HorizontalDivider()
         val q = now.trim()
@@ -357,7 +362,7 @@ private fun AddressEditor(b: Browser, tab: Tab?) {
             if (!typed && start.isNotEmpty()) item {
                 val ctx = LocalContext.current
                 Row2(tab?.title.orEmpty().ifBlank { start }, prettyUrl(start), icon = { SiteIcon(b, start, 24.dp, tab?.icon) }, end = {
-                    Row { IconButton({ copyText(ctx, start); b.editingAddress = false }) { Icon(Icons.Outlined.ContentCopy, "Copy address") }; IconButton({ shareText(ctx, start, tab?.title) }) { Icon(Icons.Outlined.Share, "Share") } }
+                    Row { IconButton({ copyText(ctx, if (b.prefs.cleanLinks) cleanLink(start) else start); b.editingAddress = false }) { Icon(Icons.Outlined.ContentCopy, "Copy address") }; IconButton({ shareText(ctx, if (b.prefs.cleanLinks) cleanLink(start) else start, tab?.title) }) { Icon(Icons.Outlined.Share, "Share") } }
                 })
             }
             if (typed) item {
@@ -376,6 +381,25 @@ private fun AddressEditor(b: Browser, tab: Tab?) {
                 SectionTitle("Search a site: type its keyword first")
                 for (e in search.engines.take(12)) Row2(e.name, "${e.keyword} …", icon = { SiteIcon(b, e.url) }) { text.setTextAndPlaceCursorAtEnd(e.keyword + " ") }
             }
+        }
+    }
+}
+
+// --- Listening ---------------------------------------------------------------------------------------------
+
+@Composable
+private fun SpeakBar(b: Browser) {
+    val s = b.speaker
+    val c = MaterialTheme.colorScheme
+    Column(Modifier.background(c.surfaceContainer)) {
+        LinearProgressIndicator({ if (s.parts == 0) 0f else (s.part + 1f) / s.parts }, Modifier.fillMaxWidth().height(2.dp), trackColor = Color.Transparent, drawStopIndicator = {})
+        Row(Modifier.fillMaxWidth().height(54.dp).padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(s.title, Modifier.weight(1f).clickable { s.tab?.let(b::activate) }, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+            TextButton({ s.changeSpeed() }, Modifier.semantics { contentDescription = "Speed" }, contentPadding = PaddingValues(4.dp)) { Text("${s.speed.toString().removeSuffix(".0")}×") }
+            IconButton({ s.step(-1) }, Modifier.size(40.dp)) { Icon(Icons.Filled.SkipPrevious, "Back a little") }
+            IconButton({ if (s.on) s.pause() else s.play() }, Modifier.size(40.dp)) { Icon(if (s.on) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (s.on) "Pause" else "Play") }
+            IconButton({ s.step(1) }, Modifier.size(40.dp)) { Icon(Icons.Filled.SkipNext, "Forward a little") }
+            IconButton({ s.stop() }, Modifier.size(44.dp)) { Icon(Icons.Filled.Close, "Stop listening") }
         }
     }
 }
@@ -457,7 +481,7 @@ private fun MainMenu(b: Browser, act: MainActivity, tab: Tab, close: () -> Unit,
         Top(Icons.AutoMirrored.Filled.ArrowBack, "Back", tab.canBack || tab.opener != null) { b.back() }
         Top(Icons.AutoMirrored.Filled.ArrowForward, "Forward", tab.canForward) { b.forward() }
         Top(if (saved) Icons.Filled.Star else Icons.Outlined.StarBorder, if (saved) "Saved" else "Bookmark", page) { b.toggleBookmark(tab) }
-        Top(Icons.Outlined.Share, "Share", page) { shareText(act, tab.url, tab.title) }
+        Top(Icons.Outlined.Share, "Share", page) { shareText(act, if (b.prefs.cleanLinks) cleanLink(tab.url) else tab.url, tab.title) }
         Top(Icons.Outlined.DownloadForOffline, if (tab.media.isNotEmpty()) "Save video" else "Save", page, saveOffline)
     }
     HorizontalDivider(Modifier.padding(vertical = 6.dp))
@@ -477,11 +501,16 @@ private fun MainMenu(b: Browser, act: MainActivity, tab: Tab, close: () -> Unit,
     if (page) {
         IconRow(Icons.Filled.Search, "Find in page", onClick = run { b.finding = true })
         IconRow(Icons.AutoMirrored.Outlined.MenuBook, if (tab.reader != null) "Leave reader view" else "Reader view", onClick = run { b.toggleReader(tab) })
+        IconRow(Icons.Outlined.RecordVoiceOver, if (b.speaker.tab === tab) "Stop listening" else "Listen to this page", "Reads the article out loud, also with the screen off", onClick = run { act.askNotifications(); b.listen(tab) })
+        IconRow(Icons.Outlined.Translate, if (untranslated(tab.url) != null) "Show the original" else "Translate", if (untranslated(tab.url) != null) null else "Google Translate gets the page’s address", onClick = run { b.translate(tab) })
+        val prefs by b.stores.prefs.flow.collectAsState()
+        IconRow(Icons.Outlined.Headphones, "Play in the background", "Videos and music go on when you leave Bro", end = { Switch(prefs.backgroundPlay, null) }) { act.askNotifications(); b.stores.prefs.update { it.copy(backgroundPlay = !it.backgroundPlay) } }
         IconRow(Icons.Outlined.PictureInPictureAlt, "Picture-in-picture", "Float this page’s video", onClick = run { act.floatVideo() })
-        IconRow(Icons.Outlined.DesktopWindows, "Desktop site", end = { Switch(tab.desktop, null) }, onClick = run { b.setDesktop(tab, !tab.desktop) })
+        IconRow(Icons.Outlined.DesktopWindows, "Desktop site", end = { Switch(b.isDesktop(tab), null) }, onClick = run { b.setDesktop(tab, !b.isDesktop(tab)) })
         val paired = b.sync.paired
         if (paired != null && !tab.private) IconRow(Icons.Outlined.Computer, "Send to ${paired.name}", onClick = run { b.sync.send(tab.url, tab.title) })
         IconRow(Icons.Outlined.PushPin, "Add to panels", onClick = run { b.addPanel(tab) })
+        IconRow(Icons.Outlined.AddToHomeScreen, "Add to home screen", onClick = run { act.pinToHome(tab) })
         IconRow(Icons.Outlined.Print, "Print or save as PDF", onClick = run { printPage(act, tab) })
     }
     IconRow(Icons.Outlined.VerticalSplit, if (b.splitId != null) "Exit split view" else "Split view", onClick = run { b.toggleSplit() })
@@ -542,7 +571,11 @@ private fun commands(b: Browser, act: MainActivity): List<Command> {
             add(Command("Find in page", Icons.Filled.Search) { b.finding = true })
             add(Command("Reader view", Icons.AutoMirrored.Outlined.MenuBook) { b.toggleReader() })
             add(Command("Picture-in-picture", Icons.Outlined.PictureInPictureAlt) { act.floatVideo() })
-            add(Command("Desktop site", Icons.Outlined.DesktopWindows) { b.setDesktop(t!!, !t.desktop) })
+            add(Command("Desktop site", Icons.Outlined.DesktopWindows) { b.setDesktop(t!!, !b.isDesktop(t)) })
+            add(Command("Listen to this page", Icons.Outlined.RecordVoiceOver) { b.listen(t) })
+            add(Command(if (untranslated(t.url) != null) "Show the original page" else "Translate page", Icons.Outlined.Translate) { b.translate(t) })
+            add(Command("Add to home screen", Icons.Outlined.AddToHomeScreen) { act.pinToHome(t) })
+            add(Command(if (b.adsAllowed(t.url, t.private)) "Block ads on this site" else "Allow ads on this site", Icons.Outlined.Shield) { b.setSite(t.url, t.private) { it.copy(ads = if (it.ads == false) null else false) }; b.refreshSite(t) })
             add(Command("Reload", Icons.Filled.Refresh) { b.reload() })
             add(Command("Print or save as PDF", Icons.Outlined.Print) { printPage(act, t!!) })
             add(Command("Save page and video for offline", Icons.Outlined.DownloadForOffline) { act.askNotifications(); b.offline.save(t!!, OfflineWhat.PageAndVideo) })
@@ -552,6 +585,8 @@ private fun commands(b: Browser, act: MainActivity): List<Command> {
         for (v in LibraryView.entries) add(Command(v.title, Icons.Outlined.CollectionsBookmark) { b.showLibrary(v) })
         for (p in b.stores.panels.value) add(Command("Panel: ${p.title}", Icons.AutoMirrored.Outlined.ViewSidebar) { b.panel = p })
         for (p in b.stores.profiles.value.profiles) add(Command("New tab in ${p.name}", Icons.Outlined.Person) { b.newTab(profileId = p.id, editAddress = true) })
+        add(Command("Scan a QR code", Icons.Filled.QrCodeScanner) { act.scanAnything() })
+        add(Command("Search by voice", Icons.Outlined.Mic) { act.voice() })
         add(Command("Hide Bro now", Icons.Outlined.Bolt) { b.bossKey() })
         if (b.sync.paired != null) add(Command("Sync now", Icons.Outlined.Sync) { b.sync.soon() })
         add(Command("Settings", Icons.Outlined.Settings) { b.screen = Screen.Settings })
@@ -580,7 +615,7 @@ private fun Palette(b: Browser, act: MainActivity) {
         LazyColumn(Modifier.weight(1f)) {
             items(all.filter { hit(it.name) }) { x -> IconRow(x.icon, x.name) { close(); x.run() } }
             if (words.isNotEmpty()) {
-                val tabs = b.tabs.filter { hit(it.title, it.url) }.take(10)
+                val tabs = b.tabs.filter { !(it.private && b.lock.privateLocked) && hit(it.title, it.url) }.take(10)
                 if (tabs.isNotEmpty()) { item { SectionTitle("Tabs") }; items(tabs) { t -> Row2(t.label, prettyUrl(t.url), icon = { SiteIcon(b, t.url, known = t.icon) }) { close(); b.activate(t) } } }
                 val marks = lib.bookmarks.value.filter { hit(it.title, it.url) }.take(10)
                 if (marks.isNotEmpty()) { item { SectionTitle("Bookmarks") }; items(marks) { m -> Row2(m.title, prettyUrl(m.url), icon = { SiteIcon(b, m.url) }) { close(); b.newTab(m.url) } } }

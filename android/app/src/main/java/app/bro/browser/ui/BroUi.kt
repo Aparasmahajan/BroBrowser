@@ -15,6 +15,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -36,17 +38,25 @@ fun BroUi(b: Browser, act: MainActivity) {
     val private = b.active?.private == true
     val dark = private || isDark(prefs.theme)
     if (b.screen != Screen.Tabs) SystemBars(dark) // the tab grid has its own look, private or not
-    LaunchedEffect(prefs.hideFromCapture) { act.applySecure() }
+    LaunchedEffect(prefs.hideFromCapture, prefs.appLock) { act.applySecure() }
 
     BroTheme(prefs.theme, private) {
+        // Instead of everything else, not over it: menus and dialogs are windows of their own.
+        if (b.lock.covers && !b.pip) return@BroTheme LockScreen(b, act)
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) { Box {
             BrowseScreen(b, act, prefs)
-            Over(b.screen == Screen.Tabs) { TabsScreen(b) }
+            Over(b.screen == Screen.Tabs) { TabsScreen(b, act) }
             Over(b.screen == Screen.Library) { LibraryScreen(b, act) }
             Over(b.screen == Screen.Settings) { SettingsScreen(b, act) }
 
             val snack = remember { SnackbarHostState() }
-            LaunchedEffect(b.notice) { b.notice?.let { b.notice = null; snack.currentSnackbarData?.dismiss(); snack.showSnackbar(it) } }
+            // Not keyed on the notice: clearing it would cancel the message it just showed.
+            LaunchedEffect(Unit) {
+                snapshotFlow { b.notice }.filterNotNull().collectLatest { n ->
+                    b.notice = null
+                    if (snack.showSnackbar(n.text, n.button, duration = if (n.button == null) SnackbarDuration.Short else SnackbarDuration.Long) == SnackbarResult.ActionPerformed) n.action()
+                }
+            }
             if (!b.pip) SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 56.dp))
             b.fullscreen?.let { Fullscreen(b, act, it) }
         } }

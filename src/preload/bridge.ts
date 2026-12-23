@@ -80,6 +80,8 @@ const api: BroApi = {
   getAdblockStats: () => ipcRenderer.invoke(Channel.GetAdblockStats) as Promise<AdblockStats>,
   setAdblockEnabled: (enabled) => ipcRenderer.send(Channel.SetAdblockEnabled, enabled),
   reloadAdblock: () => ipcRenderer.send(Channel.ReloadAdblock),
+  showAdblockMenu: () => ipcRenderer.send(Channel.AdblockMenu),
+  allowAds: (host, allow) => ipcRenderer.send(Channel.AllowAds, { host, allow }),
 
   getBookmarks: () => ipcRenderer.invoke(Channel.GetBookmarks) as Promise<Bookmark[]>,
   toggleBookmark: (url, title) => ipcRenderer.send(Channel.ToggleBookmark, { url, title }),

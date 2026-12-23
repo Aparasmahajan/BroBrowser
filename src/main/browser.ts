@@ -13,6 +13,8 @@ import { ShortcutManager } from './shortcuts';
 import { commandHandlers } from './commands';
 import { Profiles, DEFAULT_PROFILE } from './profiles';
 import { DownloadManager } from './downloads';
+import { SPEED_LIMITS } from './rate-limit';
+import { hostKey } from '../shared/sites';
 import { OfflineManager } from './offline';
 import { VideoTools } from './video-tools';
 import { CleanShare } from './clean-share';
@@ -62,6 +64,7 @@ function noWindowDrag(wc: WebContents): void {
 
 interface AppSettings {
   adblockEnabled: boolean;
+  adsAllowed?: string[]; // sites where ads aren't blocked
 }
 
 const DEFAULT_PREFS: Prefs = {
@@ -70,6 +73,7 @@ const DEFAULT_PREFS: Prefs = {
   askWhereToSave: false,
   downloadConnections: 8,
   maxDownloads: 4,
+  downloadSpeedLimit: 0,
   torrents: true,
   videoQuality: 720,
   videoSubtitles: true,
@@ -187,7 +191,7 @@ export class Browser {
     this.prefs = new JsonStore<Prefs>('prefs', DEFAULT_PREFS);
     this.profiles = new Profiles();
     this.shownProfile = this.profiles.current;
-    this.adblock = new AdBlock(send, this.settingsCfg.get().adblockEnabled);
+    this.adblock = new AdBlock(send, this.settingsCfg.get().adblockEnabled, this.settingsCfg.get().adsAllowed ?? []);
     this.sessions = new Sessions(send);
     this.search = new SearchSettings(send);
     this.downloads = new DownloadManager(
@@ -196,6 +200,7 @@ export class Browser {
       () => (this.wins.length && !this.mw.win.isDestroyed() ? this.mw.win : null),
       (partition) => (partition ? session.fromPartition(partition) : session.defaultSession),
     );
+    this.downloads.setSpeedLimit(this.getPrefs().downloadSpeedLimit);
     this.videoTools = new VideoTools(send);
     this.cleanShare = new CleanShare(() => this.wins.map((w) => w.mw.win), send);
     this.screenshotGuard = new ScreenshotGuard(() => this.wins.map((w) => w.mw.win));
@@ -1344,6 +1349,41 @@ export class Browser {
     this.adblock.setEnabled(enabled);
   }
 
+  /** Allow or block ads on one site, and show the difference straight away. */
+  allowAds(host: string, allow: boolean, isPrivate = false): void {
+    if (!/^[^\s/]{1,253}$/.test(host)) return;
+    const adsAllowed = this.adblock.allowOn(host, allow, isPrivate);
+    this.settingsCfg.update((s) => ({ ...s, adsAllowed }));
+    const wc = this.tabs.activeWebContents;
+    const now = wc && hostKey(wc.getURL());
+    if (now && (now === host || now.endsWith(`.${host}`) || host.endsWith(`.${now}`))) this.tabs.reload();
+  }
+
+  /** On / off for the page on screen (the toolbar shield, the command palette). */
+  toggleAdsHere(): void {
+    const wc = this.tabs.activeWebContents;
+    const host = wc && hostKey(wc.getURL());
+    if (!wc || !host) return this.notice('Open a website first');
+    const allow = !this.adblock.allowedOn(wc.getURL());
+    this.allowAds(host, allow, !!this.contextOf(wc)?.private);
+    this.notice(allow ? `Ads allowed on ${host}` : `Blocking ads on ${host}`);
+  }
+
+  /** The toolbar shield. */
+  showAdblockMenu(): void {
+    const { enabled, blocked } = this.adblock.getStats();
+    const wc = this.tabs.activeWebContents;
+    const host = wc && hostKey(wc.getURL());
+    Menu.buildFromTemplate([
+      { label: `${blocked.toLocaleString()} blocked since Bro started`, enabled: false },
+      { type: 'separator' },
+      ...(host ? [{ label: `Block ads on ${host}`, type: 'checkbox' as const, enabled, checked: enabled && !this.adblock.allowedOn(wc!.getURL()), click: () => this.toggleAdsHere() }] : []),
+      { label: 'Block ads and trackers everywhere', type: 'checkbox', checked: enabled, click: () => { this.setAdblockEnabled(!enabled); this.tabs.reload(); } },
+      { type: 'separator' },
+      { label: 'Ad blocking settings', click: () => this.toggleSettings() },
+    ]).popup({ window: this.mw.win });
+  }
+
   getPrefs(): Prefs {
     return { ...DEFAULT_PREFS, ...this.prefs.get() };
   }
@@ -1359,6 +1399,7 @@ export class Browser {
     if (typeof p.maxDownloads === 'number' && Number.isFinite(p.maxDownloads)) {
       next.maxDownloads = Math.min(10, Math.max(1, Math.round(p.maxDownloads)));
     }
+    if (typeof p.downloadSpeedLimit === 'number' && SPEED_LIMITS.includes(p.downloadSpeedLimit)) next.downloadSpeedLimit = p.downloadSpeedLimit;
     if (typeof p.torrents === 'boolean') next.torrents = p.torrents;
     if (typeof p.videoQuality === 'number' && VIDEO_QUALITIES.some(([q]) => q === p.videoQuality)) next.videoQuality = p.videoQuality;
     if (typeof p.videoSubtitles === 'boolean') next.videoSubtitles = p.videoSubtitles;
@@ -1372,6 +1413,7 @@ export class Browser {
     if (relayout) for (const w of this.wins) this.layout(w);
     this.send(Event.PrefsChanged, next);
     this.screenshotGuard.setEnabled(next.screenshotGuard); // Linux screenshot guard on/off
+    this.downloads.setSpeedLimit(next.downloadSpeedLimit);
     this.downloads.schedule(); // a higher limit starts queued downloads right away
   }
 

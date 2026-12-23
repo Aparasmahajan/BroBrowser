@@ -16,6 +16,7 @@ import { mkdir, open, rename, rm, stat, type FileHandle } from 'node:fs/promises
 import { basename, dirname, join, parse } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { JsonStore } from './store';
+import { downloadLimiter } from './rate-limit';
 import { TorrentEngine, magnetInfoHash, magnetName } from './torrents';
 import {
   DOWNLOAD_PRIORITIES,
@@ -246,6 +247,12 @@ export class DownloadManager {
   }
 
   // --- Queue -----------------------------------------------------------------------
+
+  /** Settings → speed limit (bytes/s, 0 = off); running downloads follow at once. */
+  setSpeedLimit(rate: number): void {
+    downloadLimiter.rate = rate;
+    this.torrents.setSpeedLimit(rate);
+  }
 
   /** How many downloads may run at once. */
   private limit(): number {
@@ -909,9 +916,10 @@ class SegmentedJob {
     this.active.set(seg, entry);
     this.inflight.set(seg, 0);
     const inflight = () => this.inflight.get(seg) ?? 0;
+    let resumeAt = 0; // the speed limit: read on only from here
     const arm = () => {
       if (entry.timer) clearTimeout(entry.timer);
-      entry.timer = setTimeout(() => endSeg(new Error('Connection stalled')), STALL_MS);
+      entry.timer = setTimeout(() => endSeg(new Error('Connection stalled')), STALL_MS + Math.max(0, resumeAt - Date.now()));
     };
 
     let ended = false;
@@ -942,7 +950,16 @@ class SegmentedJob {
       arm();
       res.on('data', (chunk: Buffer) => {
         if (ended || this.stopped || !this.fh) return;
+        const wait = downloadLimiter.take(chunk.length);
+        resumeAt = Date.now() + wait;
         arm();
+        if (wait > 0) {
+          flow(res).pause();
+          setTimeout(() => {
+            // A later chunk may have booked more time since: then its own timer reads on.
+            if (!ended && !this.stopped && Date.now() >= resumeAt - 1 && inflight() < 4 << 20) flow(res).resume();
+          }, wait);
+        }
         const pos = seg.start + seg.done + inflight();
         const room = seg.end - pos + 1; // seg.end can shrink when another connection steals work
         if (room <= 0) return endSeg();
@@ -960,7 +977,7 @@ class SegmentedJob {
             this.r.received = sum(this.r.segments ?? []);
             this.on.saved();
             this.on.progress();
-            if (inflight() < 4 << 20) flow(res).resume();
+            if (inflight() < 4 << 20 && Date.now() >= resumeAt) flow(res).resume();
           },
           (e) => endSeg(e instanceof Error ? e : new Error(String(e))),
         );

@@ -45,5 +45,6 @@ fun importBackup(stores: Stores, profileId: String, json: String): Result<String
     val newS = b.sessions.filter { haveS.add(it.id) }
     if (newS.isNotEmpty()) stores.sessions.update { l -> (l + newS).sortedByDescending { it.ts } }
     b.search?.let { stores.setSearch(it) }
-    return Result.success("Imported ${newB.size} bookmarks, ${newH.size} history entries and ${newS.size} sessions.")
+    fun n(count: Int, one: String, many: String) = "$count ${if (count == 1) one else many}"
+    return Result.success("Imported ${n(newB.size, "bookmark", "bookmarks")}, ${n(newH.size, "history entry", "history entries")} and ${n(newS.size, "session", "sessions")}.")
 }

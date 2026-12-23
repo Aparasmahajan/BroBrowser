@@ -63,6 +63,8 @@ export const Channel = {
   GetAdblockStats: 'adblock:get',       // invoke → AdblockStats
   SetAdblockEnabled: 'adblock:set',     // payload: boolean
   ReloadAdblock: 'adblock:reload',      // retry downloading filter lists
+  AdblockMenu: 'adblock:menu',          // the toolbar shield was clicked
+  AllowAds: 'adblock:site',             // payload: { host, allow }
 
   // Bookmarks.
   GetBookmarks: 'bm:list',              // invoke → Bookmark[]
@@ -363,6 +365,7 @@ export interface Prefs {
   askWhereToSave: boolean;
   downloadConnections: number;   // max parallel connections per download (1–16)
   maxDownloads: number;          // downloads running at once (1–10); the rest wait in the queue
+  downloadSpeedLimit: number;    // bytes per second for Bro's downloads together, 0 = no limit
   torrents: boolean;             // open magnet links and .torrent files in Bro (off = hand them to the system)
   videoQuality: number;          // offline videos: max height (360/480/720/1080), 0 = best, -1 = audio only
   videoSubtitles: boolean;       // offline videos: also save English subtitles
@@ -372,12 +375,16 @@ export interface Prefs {
   tabSleepMinutes: number;       // put background tabs to sleep after this long unused, 0 = never (Edge)
 }
 
+/** Asked synchronously by the YouTube shield's preload: are ads allowed on this page? */
+export const ADS_ALLOWED_HERE = 'adblock:allowed-here';
+
 export interface AdblockStats {
   enabled: boolean;
   blocked: number;   // count this session
   ready: boolean;    // engine loaded yet
   loading: boolean;  // download/parse in progress
   error?: string;    // last load failure, if any
+  offSites: string[]; // sites where ads are allowed (their subdomains too)
 }
 
 /** Linux clean screen share (share a window without Bro in it). */
@@ -489,6 +496,8 @@ export interface BroApi {
   getAdblockStats(): Promise<AdblockStats>;
   setAdblockEnabled(enabled: boolean): void;
   reloadAdblock(): void;
+  showAdblockMenu(): void;
+  allowAds(host: string, allow: boolean): void;
 
   getBookmarks(): Promise<Bookmark[]>;
   toggleBookmark(url: string, title: string): void;

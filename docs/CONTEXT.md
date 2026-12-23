@@ -22,7 +22,8 @@ is supported by the code but not built here.
   The app menu only *displays* keys (`registerAccelerator: false`).
 - Persistence: `src/main/store.ts` — debounced JSON files in `%APPDATA%\bro-browser\data`.
 - Sessions (Electron): `defaultSession` for normal tabs, `bro-private` (in-memory)
-  for private tabs. Ad blocking (`adblock.ts`) is attached to every session tabs use.
+  for private tabs. Ad blocking (`adblock.ts`) is attached to every session tabs use; sites where ads are
+  allowed are in `settings.json` (`adsAllowed`), and only in memory when chosen in a private tab.
 - Extensions: `electron-chrome-extensions` + `electron-chrome-web-store` on the
   default session (GPL-3.0). Private tabs are never registered with it.
 - YouTube: `src/preload/youtube.ts`, a session frame preload, prunes ad data inside

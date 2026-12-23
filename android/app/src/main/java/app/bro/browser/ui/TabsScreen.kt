@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -32,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.bro.browser.MainActivity
 import app.bro.browser.browser.Browser
 import app.bro.browser.browser.LibraryView
 import app.bro.browser.browser.Screen
@@ -44,7 +46,7 @@ fun groupColor(g: TabGroupInfo) = Color(GROUP_COLORS[g.color] ?: 0xFF5F6368)
 
 /** All open tabs: pinned first, then groups and loose tabs in order. */
 @Composable
-fun TabsScreen(b: Browser) {
+fun TabsScreen(b: Browser, act: MainActivity) {
     var private by remember { mutableStateOf(b.active?.private == true) }
     var q by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
@@ -83,7 +85,8 @@ fun TabsScreen(b: Browser) {
                     }
                 }
                 val list = b.tabs.filter { it.private == private && (q.isBlank() || q.lowercase().split(' ').all { w -> it.label.lowercase().contains(w) || it.url.lowercase().contains(w) }) }
-                if (list.isEmpty()) EmptyState(if (private) Icons.Outlined.VisibilityOff else Icons.Outlined.Tab, if (q.isNotBlank()) "No open tab matches." else if (private) "Private tabs leave no history, and their cookies go when the last one closes." else "No tabs open.", Modifier.weight(1f))
+                if (private && b.lock.privateLocked) Locked(Modifier.weight(1f)) { act.unlock("Show private tabs") { b.lock.opened() } }
+                else if (list.isEmpty()) EmptyState(if (private) Icons.Outlined.VisibilityOff else Icons.Outlined.Tab, if (q.isNotBlank()) "No open tab matches." else if (private) "Private tabs leave no history, and their cookies go when the last one closes." else "No tabs open.", Modifier.weight(1f))
                 else {
                     val grid = rememberLazyGridState(maxOf(0, list.indexOfFirst { it.id == b.activeId } - 2))
                     LazyVerticalGrid(GridCells.Adaptive(160.dp), Modifier.weight(1f), grid, contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -130,6 +133,7 @@ private fun TabCard(b: Browser, t: Tab, g: TabGroupInfo?, modifier: Modifier, me
         Row(Modifier.fillMaxWidth().height(42.dp).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (t.pinned) Icon(Icons.Filled.PushPin, "Pinned", Modifier.size(15.dp), tint = c.primary) else SiteIcon(b, t.url, 18.dp, t.icon)
             Text(t.label, Modifier.weight(1f).padding(horizontal = 8.dp), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (b.playing?.let { it.on && it.tabId == t.id } == true && !t.muted) Icon(Icons.AutoMirrored.Outlined.VolumeUp, "Playing", Modifier.size(16.dp), tint = c.primary)
             if (t.muted) Icon(Icons.AutoMirrored.Outlined.VolumeOff, "Muted", Modifier.size(16.dp))
             IconButton({ b.close(t) }, Modifier.size(42.dp)) { Icon(Icons.Filled.Close, "Close ${t.label}", Modifier.size(18.dp)) }
         }

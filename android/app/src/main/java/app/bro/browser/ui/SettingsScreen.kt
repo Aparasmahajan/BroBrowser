@@ -51,6 +51,14 @@ fun SettingsScreen(b: Browser, act: MainActivity) {
             val ads by b.adblock.state.collectAsState()
             SwitchRow("Block ads and trackers", ads.error ?: if (!ads.enabled) "Off" else if (ads.loading && ads.filters == 0) "Loading filter lists" else "%,d filters".format(ads.filters), ads.enabled) { b.setAdblock(it) }
             if (ads.enabled) Row2("Update filter lists", if (ads.loading) "Updating" else "They also update by themselves every few days", onClick = { b.adblock.load(force = true) })
+            if (ads.enabled) SwitchRow("Hide cookie notices", "Also hides “accept cookies” boxes. If a site stops scrolling, allow ads on it: tap the lock in the address bar.", p.hideCookieNotices) { on -> set { it.copy(hideCookieNotices = on) }; b.adblock.setCookieNotices(on) }
+            val guarded = { change: (Prefs) -> Prefs -> if (p.appLock == "off") { set(change); b.lock.opened() } else act.unlock("Change Bro’s lock") { set(change); b.lock.opened() } }
+            Choice("Lock", listOf("off" to "Off", "private" to "Private tabs only", "all" to "All of Bro"), p.appLock, { dialog = it }, close) { v ->
+                if (v != p.appLock) { if (b.lock.canLock()) guarded { it.copy(appLock = v) } else b.say("Set a PIN or fingerprint in your phone’s settings first.") }
+            }
+            if (p.appLock != "off") Choice("Lock again", listOf(0 to "As soon as you leave", 1 to "After 1 minute away", 5 to "After 5 minutes away", 15 to "After 15 minutes away"), p.lockAfterMinutes, { dialog = it }, close) { v -> guarded { it.copy(lockAfterMinutes = v) } }
+            SwitchRow("Prefer secure pages", "Opens the https version of a site, and asks before using one without encryption", p.httpsFirst) { on -> set { it.copy(httpsFirst = on) } }
+            SwitchRow("Clean links", "Removes tracking codes such as utm_source and fbclid when you open, copy or share a link", p.cleanLinks) { on -> set { it.copy(cleanLinks = on) } }
             SwitchRow("“Hide Bro now” closes private tabs", "Hide Bro now is in the menu: it takes Bro off the screen and out of recent apps.", p.clearOnBossKey) { on -> set { it.copy(clearOnBossKey = on) } }
 
             SectionTitle("Appearance")
@@ -63,6 +71,10 @@ fun SettingsScreen(b: Browser, act: MainActivity) {
             }
             SwitchRow("Ask for desktop sites", "New tabs ask for the computer version of pages", p.desktopSites) { on -> set { it.copy(desktopSites = on) } }
 
+            Choice("Translate pages to", LANGUAGES, p.translateTo, { dialog = it }, close) { v -> set { it.copy(translateTo = v) } }
+            SwitchRow("Play in the background", "Videos and music go on when you leave Bro or turn the screen off", p.backgroundPlay) { on -> if (on) act.askNotifications(); set { it.copy(backgroundPlay = on) } }
+            SitesRow(b) { dialog = it }
+
             SectionTitle("Tabs")
             SwitchRow("Reopen tabs when Bro starts", null, p.restoreTabs) { on -> set { it.copy(restoreTabs = on) } }
             Choice("Put unused tabs to sleep", listOf(0 to "Never", 5 to "After 5 minutes", 15 to "After 15 minutes", 30 to "After 30 minutes", 60 to "After 1 hour", 120 to "After 2 hours", 240 to "After 4 hours"), p.tabSleepMinutes, { dialog = it }, close) { v -> set { it.copy(tabSleepMinutes = v) } }
@@ -74,6 +86,7 @@ fun SettingsScreen(b: Browser, act: MainActivity) {
             SwitchRow("Only on Wi-Fi", null, p.wifiOnly) { on -> set { it.copy(wifiOnly = on) }; b.downloads.schedule() }
             Choice("Connections per download", listOf(1, 2, 4, 6, 8, 16).map { it to "$it" }, p.downloadConnections, { dialog = it }, close) { v -> set { it.copy(downloadConnections = v) } }
             Choice("Downloads at once", (1..6).map { it to "$it" }, p.maxDownloads, { dialog = it }, close) { v -> set { it.copy(maxDownloads = v) }; b.downloads.schedule() }
+            Choice("Speed limit", SPEEDS, p.downloadSpeedLimit, { dialog = it }, close) { v -> set { it.copy(downloadSpeedLimit = v) } }
             Choice("Offline video quality", QUALITIES, p.videoQuality, { dialog = it }, close) { v -> set { it.copy(videoQuality = v) } }
             SwitchRow("Save English subtitles", null, p.videoSubtitles) { on -> set { it.copy(videoSubtitles = on) } }
 
@@ -89,6 +102,29 @@ fun SettingsScreen(b: Browser, act: MainActivity) {
         }
     }
     dialog?.invoke()
+}
+
+private val SPEEDS = listOf(0L to "None") + listOf(256_000L, 512_000L, 1_000_000L, 2_000_000L, 5_000_000L, 10_000_000L, 20_000_000L).map { it to "${bytes(it).replace(".0", "")}/s" }
+
+private val LANGUAGES = listOf("" to "The phone’s language") + listOf("ar", "bn", "zh-CN", "nl", "en", "fr", "de", "gu", "hi", "id", "it", "ja", "kn", "ko", "ml", "mr", "pl", "pt", "pa", "ru", "es", "ta", "te", "th", "tr", "uk", "ur", "vi")
+    .map { it to java.util.Locale.forLanguageTag(it).let { l -> l.getDisplayLanguage(java.util.Locale.ENGLISH) } }.sortedBy { it.second }
+
+/** Everything set for single sites, and a way to undo it. */
+@Composable
+private fun SitesRow(b: Browser, show: ((@Composable () -> Unit)?) -> Unit) {
+    val sites by b.stores.sites.flow.collectAsState()
+    if (sites.isEmpty()) return
+    Row2("Site settings", plural(sites.size, "site") + " with settings of their own") {
+        show {
+            val now by b.stores.sites.flow.collectAsState()
+            AlertDialog({ show(null) }, title = { Text("Site settings") }, text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (now.isEmpty()) Text("Every site uses the normal settings.")
+                    for ((k, s) in now.toSortedMap(compareBy { it.removePrefix("=") })) Row2(k.removePrefix("="), siteSummary(s), end = { IconButton({ b.forgetSite(k) }) { Icon(Icons.Outlined.Delete, "Reset ${k.removePrefix("=")}") } })
+                }
+            }, confirmButton = { TextButton({ show(null) }) { Text("Done") } })
+        }
+    }
 }
 
 @Composable

@@ -100,6 +100,8 @@ export function registerIpc(browser: Browser): void {
   handle(Channel.GetAdblockStats, () => browser.adblock.getStats());
   on(Channel.SetAdblockEnabled, (_e, enabled: boolean) => browser.setAdblockEnabled(enabled));
   on(Channel.ReloadAdblock, () => void browser.adblock.reload());
+  on(Channel.AdblockMenu, () => browser.showAdblockMenu());
+  on(Channel.AllowAds, (_e, p: { host: string; allow: boolean }) => browser.allowAds(String(p.host), !!p.allow));
 
   // Bookmarks.
   handle(Channel.GetBookmarks, () => browser.library.getBookmarks());

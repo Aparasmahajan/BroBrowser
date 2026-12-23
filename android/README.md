@@ -13,13 +13,17 @@ ones and `x86_64` for emulators.
 
 | | |
 |---|---|
-| **Private** | Hidden from screenshots, recordings, casting and the recent-apps picture (on by default). **Hide Bro now** takes it off screen and out of recent apps. |
+| **Private** | Hidden from screenshots, recordings, casting and the recent-apps picture (on by default). **Hide Bro now** (menu or quick-settings tile) takes it off screen and out of recent apps. **Lock** with fingerprint, face or PIN: private tabs only, or all of Bro. |
 | **Tabs** | Grid with groups, pinned, private, sleeping and muted tabs, search, reopen closed, split view with a draggable divider; swipe the address bar to switch. |
-| **Ad blocking** | EasyList, EasyPrivacy and uBlock Origin lists, plus the desktop's YouTube shield. |
+| **Ad blocking** | EasyList, EasyPrivacy and uBlock Origin lists, plus the desktop's YouTube shield. Can also hide cookie notices (off by default). |
+| **Per site** | Tap the lock in the address bar: allow ads, JavaScript, desktop site, text size, remembered camera / microphone / location, delete the site's data. |
+| **Safer links** | Tries https first and asks before opening a page without it; removes tracking codes from links. |
+| **Listen** | Background play for videos and music (off by default) with notification and headset controls; **Listen to this page** reads an article aloud with the phone's own voice. |
 | **Profiles** | Separate sign-ins, history and bookmarks (WebView multi-profile). |
-| **Downloads** | Up to 16 connections, queue, pause / resume / retry, continue after restarts, into the phone's Downloads. |
+| **Downloads** | Up to 16 connections, queue, pause / resume / retry, continue after restarts, speed limit, into the phone's Downloads. |
 | **Offline** | Saves pages, and videos with yt-dlp + ffmpeg: quality, subtitles, playlists; built-in player that remembers where you stopped. |
-| **Also** | Site-search keywords, reader view, find in page, picture-in-picture, web panels, command search, sessions, desktop sites, dark pages, backup files shared with the desktop. |
+| **Quick ways in** | Home-screen search widget, sites on the home screen, voice search, QR codes. |
+| **Also** | Translate (through Google Translate, which gets the page's address), site-search keywords, reader view, find in page, picture-in-picture, web panels, command search, sessions, desktop sites, dark pages, backup files shared with the desktop. |
 | **Sync** | See [docs/SYNC.md](../docs/SYNC.md). |
 
 Not on Android: Chrome extensions (WebView can't run them), torrents (magnet links open in a torrent
@@ -51,6 +55,8 @@ against real lists.
 - `web/` filter engine, ad blocking, address-bar logic
 - `data/` JSON files (same shapes as the desktop's), backup
 - `sync/` journal, crypto, client
+- `media/` background play, reading aloud, their notification
+- `widget/` home-screen search bar, quick-settings tile
 - `downloads/`, `offline/` engines and the foreground service that keeps them running
 - `ui/` Compose screens
 - `assets/reader.js`, `assets/youtube.js` are generated from `src/inject/` by `build:android-assets`

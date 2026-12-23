@@ -76,6 +76,7 @@ class DownloadManager(private val b: Browser) {
     val speeds = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val jobs = HashMap<String, Job>()
     private val resolver get() = b.app.contentResolver
+    private val limiter = RateLimiter()
     private val net = b.app.getSystemService(ConnectivityManager::class.java)
 
     val active: List<Download> get() = state.value.filter { it.status == DownloadStatus.Downloading || it.status == DownloadStatus.Queued }
@@ -361,6 +362,7 @@ class DownloadManager(private val b: Browser) {
                     var at = pos.get()
                     while (bb.hasRemaining()) at += out.write(bb, at)
                     pos.set(at)
+                    limiter.take(n, b.prefs.downloadSpeedLimit).let { if (it > 0) delay(it) }
                 }
             }
             if (p.to >= 0 && pos.get() <= p.to) throw IOException("The connection closed early")

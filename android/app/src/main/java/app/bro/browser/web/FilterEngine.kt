@@ -302,8 +302,11 @@ class FilterEngine private constructor(b: Builder) {
             val include = ArrayList<String>(0)
             val exclude = ArrayList<String>(0)
 
-            val dollar = if (line.startsWith("/") && line.endsWith("/") && line.length > 2) -1 else line.lastIndexOf('$')
-            if (dollar >= 0 && dollar < line.length - 1 && !line.substring(dollar + 1).contains('/')) {
+            // Where the options start. In "/regex$/$script,ipaddress=/^1\.2$/" only the "/$" before a
+            // word counts: taking the whole line for a regex would make its "|" match nearly everything.
+            val regexEnd = if (line.startsWith("/")) REGEX_OPTIONS.find(line, 1)?.range?.first else null
+            val dollar = if (regexEnd != null) regexEnd + 1 else if (line.startsWith("/") && line.endsWith("/") && line.length > 2) -1 else line.lastIndexOf('$')
+            if (dollar >= 0 && dollar < line.length - 1 && (regexEnd != null || !line.substring(dollar + 1).contains('/'))) {
                 for (o in line.substring(dollar + 1).split(',')) {
                     val opt = o.trim().lowercase()
                     val name = opt.removePrefix("~").substringBefore('=')
@@ -387,6 +390,7 @@ class FilterEngine private constructor(b: Builder) {
 
     companion object {
         private val MARK = Regex("#@?[?$%]?#|#@?\\$\\?#")
+        private val REGEX_OPTIONS = Regex("(?<!\\\\)/\\$(?=~?[a-z0-9_-]+(?:[=,]|$))")
         private val PROCEDURAL = Regex(":(has-text|contains|upward|remove|remove-attr|remove-class|matches-[a-z-]+|xpath|style|nth-ancestor|min-text-length|watch-attr|others|if|if-not|-abp-[a-z-]+)\\b|^\\{|\\{.*\\}")
         private val SIMPLE = Regex("^[.#][A-Za-z_][\\w-]*")
 

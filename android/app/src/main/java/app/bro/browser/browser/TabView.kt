@@ -4,12 +4,25 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.MutableContextWrapper
 import android.view.MotionEvent
+import android.view.View
 import android.webkit.WebView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 
 /** WebView that knows when the page itself is pulled past its top (pages with inner scrollers aren't). */
 class BroWebView(context: Context) : WebView(context) {
     var onPulledPastTop: (Boolean) -> Unit = {}
+
+    /** While true, the page isn't told that Bro left the screen, so its sound goes on. */
+    var staysAwake: () -> Boolean = { false }
+    private var window = View.VISIBLE
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        window = visibility
+        super.onWindowVisibilityChanged(if (visibility != View.VISIBLE && staysAwake()) View.VISIBLE else visibility)
+    }
+
+    /** Playing in the background is over: now it may know. */
+    fun rest() = super.onWindowVisibilityChanged(window)
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {

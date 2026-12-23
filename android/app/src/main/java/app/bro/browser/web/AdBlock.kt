@@ -24,7 +24,9 @@ data class AdblockState(val enabled: Boolean, val loading: Boolean = false, val 
  * uBlock Origin's). Downloaded on first run, kept on disk, refreshed every few days. Until they
  * are in, a short built-in list covers the biggest ad servers.
  */
-class AdBlock(private val dir: File, private val scope: CoroutineScope, enabled: Boolean) {
+class AdBlock(private val dir: File, private val scope: CoroutineScope, enabled: Boolean, private var cookieNotices: Boolean = false) {
+    private val lists: Map<String, String> get() = if (cookieNotices) LISTS + COOKIE_LISTS else LISTS
+    private var again = false
     @Volatile private var engine: FilterEngine = FilterEngine.Builder().addAll(listOf(BUILT_IN.lineSequence())).build()
     @Volatile var enabled = enabled
         private set
@@ -38,22 +40,29 @@ class AdBlock(private val dir: File, private val scope: CoroutineScope, enabled:
         if (on && state.value.filters == 0) load()
     }
 
+    /** Also hide "accept cookies" boxes. */
+    fun setCookieNotices(on: Boolean) {
+        cookieNotices = on
+        if (state.value.loading) again = true else load()
+    }
+
     fun load(force: Boolean = false) {
         if (state.value.loading || !enabled) return
         state.value = state.value.copy(loading = true, error = null)
         scope.launch(Dispatchers.IO) {
             dir.mkdirs()
             build() // what's on disk first: instant, and works offline
-            val stale = LISTS.keys.filter { force || !File(dir, it).exists() || System.currentTimeMillis() - File(dir, it).lastModified() > MAX_AGE }
-            val errors = coroutineScope { stale.map { n -> async { runCatching { fetch(LISTS.getValue(n), File(dir, n)) }.exceptionOrNull() } }.awaitAll() }.filterNotNull()
+            val stale = lists.keys.filter { force || !File(dir, it).exists() || System.currentTimeMillis() - File(dir, it).lastModified() > MAX_AGE }
+            val errors = coroutineScope { stale.map { n -> async { runCatching { fetch(ALL.getValue(n), File(dir, n)) }.exceptionOrNull() } }.awaitAll() }.filterNotNull()
             if (errors.size < stale.size) build()
-            val none = LISTS.keys.none { File(dir, it).exists() }
+            val none = lists.keys.none { File(dir, it).exists() }
             state.value = state.value.copy(loading = false, error = if (none) errors.firstOrNull()?.message ?: "Couldn’t download the filter lists" else null)
+            if (again) { again = false; load() }
         }
     }
 
     private fun build() {
-        val files = LISTS.keys.map { File(dir, it) }.filter { it.exists() }
+        val files = lists.keys.map { File(dir, it) }.filter { it.exists() }
         if (files.isEmpty()) return
         val readers = files.map { it.bufferedReader() }
         try {
@@ -108,6 +117,11 @@ class AdBlock(private val dir: File, private val scope: CoroutineScope, enabled:
             "ubo-privacy.txt" to "https://ublockorigin.github.io/uAssets/filters/privacy.min.txt",
             "ubo-unbreak.txt" to "https://ublockorigin.github.io/uAssets/filters/unbreak.min.txt",
         )
+        private val COOKIE_LISTS = linkedMapOf(
+            "easylist-cookies.txt" to "https://ublockorigin.github.io/uAssets/thirdparties/easylist-cookies.txt",
+            "ubo-cookies.txt" to "https://ublockorigin.github.io/uAssets/filters/annoyances-cookies.txt",
+        )
+        private val ALL = LISTS + COOKIE_LISTS
         private val BUILT_IN = """
             ||doubleclick.net^
             ||googlesyndication.com^
@@ -124,7 +138,8 @@ class AdBlock(private val dir: File, private val scope: CoroutineScope, enabled:
             ||rubiconproject.com^
         """.trimIndent()
 
-        fun typeOf(uri: Uri, headers: Map<String, String>): Int = guessType(uri.path.orEmpty(), headers["Accept"].orEmpty())
+        fun typeOf(uri: Uri, headers: Map<String, String>): Int =
+            if (headers.keys.any { it.equals("Ping-To", true) }) ReqType.PING else guessType(uri.path.orEmpty(), headers["Accept"].orEmpty())
 
         fun guessType(path: String, accept: String): Int {
             when {
@@ -138,7 +153,8 @@ class AdBlock(private val dir: File, private val scope: CoroutineScope, enabled:
                 "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico" -> ReqType.IMAGE
                 "woff", "woff2", "ttf", "otf" -> ReqType.FONT
                 "mp4", "webm", "m4a", "mp3", "m3u8", "mpd", "ts", "m4s", "ogg" -> ReqType.MEDIA or ReqType.XHR
-                else -> ReqType.SCRIPT or ReqType.XHR or ReqType.PING or ReqType.OTHER
+                // Not PING: the lists block every ping to another site, and this could be anything.
+                else -> ReqType.SCRIPT or ReqType.XHR or ReqType.OTHER
             }
         }
     }

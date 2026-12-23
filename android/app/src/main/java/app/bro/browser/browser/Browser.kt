@@ -27,12 +27,21 @@ import app.bro.browser.data.*
 import app.bro.browser.MainActivity
 import app.bro.browser.downloads.DownloadManager
 import app.bro.browser.downloads.DownloadRequest
+import app.bro.browser.media.MediaService
+import app.bro.browser.media.Playing
+import app.bro.browser.media.Speaker
 import app.bro.browser.offline.OfflineManager
 import app.bro.browser.sync.SyncManager
 import app.bro.browser.sync.parsePairingLink
 import app.bro.browser.web.AdBlock
+import app.bro.browser.web.cleanLink
 import app.bro.browser.web.hostOf
 import app.bro.browser.web.resolveInput
+import app.bro.browser.web.secureVersion
+import app.bro.browser.web.siteOf
+import app.bro.browser.web.translateCode
+import app.bro.browser.web.translated
+import app.bro.browser.web.untranslated
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -49,17 +58,21 @@ enum class LibraryView(val title: String) { Bookmarks("Bookmarks"), History("His
 
 private class Closed(val tab: SessionTab, val state: Bundle?, val index: Int)
 
+class Notice(val text: String, val button: String?, val action: () -> Unit)
+
 /** The whole browser: tabs, their pages and every service. Lives as long as the process. */
 class Browser(val app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val stores = Stores(File(app.filesDir, "data"))
     val prefs: Prefs get() = stores.prefs.value
-    val adblock = AdBlock(File(app.filesDir, "adblock"), scope, prefs.adblock)
+    val adblock = AdBlock(File(app.filesDir, "adblock"), scope, prefs.adblock, prefs.hideCookieNotices)
     val icons = Favicons(File(app.cacheDir, "icons"))
     val downloads = DownloadManager(this)
     val offline = OfflineManager(this)
     val sync = SyncManager(this)
     private val pages = Pages(this)
+    val speaker = Speaker(this)
+    val lock = AppLock(this)
 
     val tabs = mutableStateListOf<Tab>()
     val groups = mutableStateMapOf<String, TabGroupInfo>()
@@ -83,7 +96,17 @@ class Browser(val app: Application) {
     var pip by mutableStateOf(false)
     var pressed by mutableStateOf<LinkTarget?>(null)
     val prompts = mutableStateListOf<Prompt>()
-    var notice by mutableStateOf<String?>(null)
+    var notice by mutableStateOf<Notice?>(null)
+
+    /** What makes sound right now, if anything does. */
+    var playing by mutableStateOf<Playing?>(null)
+    /** Bro is off screen and a page or article plays on. */
+    var inBackground by mutableStateOf(false)
+        private set
+    /** Site settings made in private tabs: gone with them. */
+    private val privateSites = java.util.concurrent.ConcurrentHashMap<String, SiteSettings>()
+    /** Hosts that have no https (until Bro closes). */
+    private val plainHosts = HashSet<String>()
 
     private val closed = ArrayDeque<Closed>()
     var canReopen by mutableStateOf(false)
@@ -132,21 +155,109 @@ class Browser(val app: Application) {
 
     fun onResume() {
         foreground = true
+        inBackground = false
         shown().forEach { it.view?.web?.onResume() }
         sync.onForeground()
     }
 
     fun onPause() {
         foreground = false
+        val p = playing
+        if (p != null && p.on && (p.spoken || prefs.backgroundPlay) && activity?.isInPictureInPictureMode != true) {
+            inBackground = true
+            if (!MediaService.start(this)) inBackground = false
+        }
         stores.flush()
         sync.onBackground()
+    }
+
+    /** Off screen altogether, not just behind a dialog. */
+    fun onStop() {
+        val p = playing
+        if (p != null && p.on && !p.spoken && !inBackground && activity?.isInPictureInPictureMode != true && activity?.isChangingConfigurations != true) p.controls.pause()
     }
 
     fun trimMemory() = tabs.filter { it.view != null && it !in shown() && !it.private }.forEach(::sleep)
 
     private fun shown() = listOfNotNull(active, split)
 
-    fun say(text: String) { notice = text }
+    /** A line at the bottom of the screen for a few seconds, with a button if there's something to do about it. */
+    fun say(text: String, button: String? = null, action: () -> Unit = {}) { notice = Notice(text, button, action) }
+
+    // --- Sound -----------------------------------------------------------------------
+
+    /** Does this tab's page keep running while Bro is off screen? */
+    internal fun staysAwake(tab: Tab) = inBackground && playing.let { it != null && !it.spoken && it.tabId == tab.id }
+
+    fun backgroundEnded() {
+        if (!inBackground) return
+        val t = playing?.takeIf { !it.spoken }?.let { p -> tabs.find { it.id == p.tabId } }
+        inBackground = false
+        t?.view?.web?.rest()
+    }
+
+    internal fun stopped(source: Any) { if (playing?.source === source) playing = null }
+    private fun quiet(tab: Tab) { if (playing?.let { !it.spoken && it.tabId == tab.id } == true) playing = null }
+
+    /** From the notification: to the tab that makes the sound. */
+    fun showPlaying() { playing?.let { p -> tabs.find { it.id == p.tabId } }?.let { activate(it); screen = Screen.Browse } }
+
+    fun listen(tab: Tab? = active) {
+        val t = tab ?: return
+        if (speaker.tab === t) return speaker.stop()
+        val web = t.view?.web ?: return
+        pages.text(web) { a -> if (a == null) say("No article found on this page.") else speaker.start(t, a.title, a.paragraphs, a.lang) }
+    }
+
+    // --- Site settings ---------------------------------------------------------------
+
+    private fun siteKey(url: String) = siteOf(hostOf(url))
+
+    /** Choices for the page at `url`. Any thread. */
+    fun site(url: String, private: Boolean): SiteSettings {
+        val k = siteKey(url)
+        return (if (private) privateSites[k] else null) ?: stores.sites.value[k] ?: SiteSettings()
+    }
+
+    /** What exactly this host may use (camera…): never shared with its neighbours. */
+    fun allowed(url: String, private: Boolean): SiteSettings {
+        val k = "=" + hostOf(url)
+        return (if (private) privateSites[k] else null) ?: stores.sites.value[k] ?: SiteSettings()
+    }
+
+    fun setSite(url: String, private: Boolean, exact: Boolean = false, fn: (SiteSettings) -> SiteSettings) {
+        val k = if (exact) "=" + hostOf(url) else siteKey(url)
+        val now = fn(if (exact) allowed(url, private) else site(url, private))
+        if (private) privateSites[k] = now
+        else stores.sites.update { if (now.isDefault) it - k else it + (k to now) }
+    }
+
+    fun forgetSite(key: String) = stores.sites.update { it - key }
+
+    fun adsAllowed(url: String, private: Boolean) = site(url, private).ads == false
+    fun isDesktop(tab: Tab) = site(tab.url, tab.private).desktop ?: tab.desktop
+
+    /** Sign out of one site and forget what it stored. */
+    fun clearSite(tab: Tab) {
+        val done = WebProfiles.clearSite(tab.private, tab.profileId, siteKey(tab.url)) { reload(tab) }
+        say(if (done) "Cookies and data of ${siteKey(tab.url)} deleted" else "Update Android System WebView to clear one site. Settings can clear them all.")
+    }
+
+    /** What an address becomes before it's opened: without tracking, and secure if it can be. */
+    internal fun address(url: String, tab: Tab): String {
+        var u = if (prefs.cleanLinks) cleanLink(url) else url
+        tab.upgraded = null
+        if (prefs.httpsFirst && hostOf(u) !in plainHosts) secureVersion(u)?.let { u = it; tab.upgraded = hostOf(it) }
+        return u
+    }
+
+    internal fun allowPlain(host: String) { plainHosts += host }
+
+    fun translate(tab: Tab? = active) {
+        val t = tab ?: return
+        val original = untranslated(t.url)
+        load(t, original ?: translated(t.url, prefs.translateTo.ifEmpty { translateCode(java.util.Locale.getDefault().toLanguageTag()) }))
+    }
 
     // --- Tabs ----------------------------------------------------------------------
 
@@ -154,6 +265,7 @@ class Browser(val app: Application) {
         url: String = "", private: Boolean = false, profileId: String = this.profileId, background: Boolean = false,
         after: Tab? = null, opener: Tab? = null, editAddress: Boolean = false,
     ): Tab {
+        if (private) lock.privateTabOpens()
         if (private && !WebProfiles.supported) {
             say("Private tabs need a newer Android System WebView. Update it in the Play Store.")
             return active ?: newTab()
@@ -183,14 +295,15 @@ class Browser(val app: Application) {
         activeId = tab.id
         tab.lastUsed = System.currentTimeMillis()
         finding = false
+        editingAddress = false
         wake(tab)
-        for (t in before) if (t !in shown()) { t.lastUsed = System.currentTimeMillis(); if (!t.playing) t.view?.web?.onPause() }
+        for (t in before) if (t !in shown()) { t.lastUsed = System.currentTimeMillis(); if (!t.isPlaying) t.view?.web?.onPause() }
         shown().forEach { it.view?.web?.onResume() }
         if (!tab.private && stores.profiles.value.current != tab.profileId) stores.profiles.update { it.copy(current = tab.profileId) }
         changed()
     }
 
-    private val Tab.playing: Boolean get() = view != null && media.isNotEmpty()
+    private val Tab.isPlaying: Boolean get() = view != null && (media.isNotEmpty() || playing.let { it != null && it.on && it.tabId == id })
 
     fun activateOffset(by: Int) {
         val i = tabs.indexOfFirst { it.id == activeId }
@@ -209,7 +322,8 @@ class Browser(val app: Application) {
         if (splitId == tab.id) splitId = null
         discard(tab)
         dropEmptyGroups()
-        if (tab.private && tabs.none { it.private }) WebProfiles.endPrivate()
+        if (speaker.tab === tab) speaker.stop()
+        if (tab.private && tabs.none { it.private }) { WebProfiles.endPrivate(); privateSites.clear() }
         if (activeId == tab.id) {
             val next = tabs.find { it.id == splitId } ?: tabs.find { it.id == tab.opener }
                 ?: tabs.filterIndexed { j, t -> t.private == tab.private && (j == i || j == i - 1) }.firstOrNull() ?: tabs.getOrNull(minOf(i, tabs.size - 1))
@@ -265,8 +379,12 @@ class Browser(val app: Application) {
 
     fun setDesktop(tab: Tab, on: Boolean) {
         tab.desktop = on
-        tab.view?.web?.let { pages.applyUserAgent(it, on); it.reload() }
+        if (site(tab.url, tab.private).desktop != null) setSite(tab.url, tab.private) { it.copy(desktop = on) }
+        refreshSite(tab)
     }
+
+    /** A setting of its site changed: show the page with it. */
+    fun refreshSite(tab: Tab) = tab.view?.web?.let { pages.applySite(it, tab, tab.url); it.reload() } ?: Unit
 
     // --- Groups ----------------------------------------------------------------------
 
@@ -349,7 +467,8 @@ class Browser(val app: Application) {
         screen = Screen.Library
     }
 
-    internal fun load(tab: Tab, url: String) {
+    /** `ready`: address() has already been over it. */
+    internal fun load(tab: Tab, url: String, ready: Boolean = false) {
         tab.error = null
         tab.reader = null
         if (tab.view == null) {
@@ -357,7 +476,11 @@ class Browser(val app: Application) {
             tab.saved = null
             tab.view = pages.create(tab)
         }
-        tab.view!!.web.loadUrl(url)
+        val web = tab.view!!.web
+        val to = if (ready) url else address(url, tab)
+        pages.applySite(web, tab, to)
+        web.loadUrl(to)
+        tab.upgraded?.let { host -> scope.launch { delay(12_000); if (tab.upgraded == host && tab.view?.web === web) { web.stopLoading(); pages.noSecurePage(tab, host, to) } } }
     }
 
     /** A page saved for offline, from Bro's own folder. */
@@ -373,6 +496,7 @@ class Browser(val app: Application) {
         if (tab.view != null || tab.url.isEmpty()) return
         val v = pages.create(tab)
         tab.view = v
+        pages.applySite(v.web, tab, tab.url)
         val state = tab.saved
         tab.saved = null
         if (state == null || v.web.restoreState(state) == null) v.web.loadUrl(tab.url)
@@ -389,7 +513,7 @@ class Browser(val app: Application) {
         val after = prefs.tabSleepMinutes * 60_000L
         if (after <= 0) return
         val now = System.currentTimeMillis()
-        tabs.filter { !it.pinned && it !in shown() && now - it.lastUsed > after }.forEach(::sleep)
+        tabs.filter { !it.pinned && it !in shown() && playing?.tabId != it.id && now - it.lastUsed > after }.forEach(::sleep)
     }
 
     /** The page's process died (low memory, usually): reload it when it's looked at. */
@@ -401,6 +525,7 @@ class Browser(val app: Application) {
     private fun discard(tab: Tab) {
         val v = tab.view ?: return
         tab.view = null
+        quiet(tab)
         tab.loading = false
         destroy(v, tab.private)
     }
@@ -512,12 +637,15 @@ class Browser(val app: Application) {
     fun setAdblock(on: Boolean) {
         stores.prefs.update { it.copy(adblock = on) }
         adblock.setEnabled(on)
-        tabs.forEach { t -> t.view?.let { pages.applyShield(it.web) } }
+        tabs.forEach { t -> t.view?.let { pages.applySite(it.web, t, t.url) } }
         active?.view?.web?.reload()
     }
 
     /** Text size / dark pages changed. */
-    fun applyPageSettings() = (tabs.mapNotNull { it.view } + panelViews.values).forEach { pages.applySettings(it.web.settings) }
+    fun applyPageSettings() {
+        panelViews.values.forEach { pages.applySettings(it.web.settings) }
+        tabs.forEach { t -> t.view?.let { pages.applySettings(it.web.settings, site(t.url, t.private).textZoom) } }
+    }
 
     fun panelView(p: WebPanel): TabView = panelViews.getOrPut(p.id) { pages.createPanel(p) }
 
@@ -607,6 +735,9 @@ class Browser(val app: Application) {
     /** Gone at once: off the screen and out of the recent-apps list; reopening brings it all back. */
     fun bossKey() {
         if (prefs.clearOnBossKey) closeAll(tabs.filter { it.private })
+        speaker.stop()
+        playing?.controls?.pause()
+        lock.now()
         tabs.forEach { it.view?.web?.evaluateJavascript("document.querySelectorAll('video,audio').forEach(m => m.pause())", null) }
         stores.flush()
         activity?.finishAndRemoveTask()

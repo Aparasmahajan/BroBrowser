@@ -22,6 +22,7 @@ interface Torrent {
 interface Client {
   add(id: string | Uint8Array, opts: { path: string }): Torrent;
   on(event: 'error', cb: (err: Error | string) => void): void;
+  throttleDownload(rate: number): void; // bytes/s, -1 = no limit
   destroy(cb?: (err?: Error) => void): void;
 }
 
@@ -43,14 +44,22 @@ const TICK_MS = 1000;
  */
 export class TorrentEngine {
   private client: Promise<Client> | null = null;
+  private speedLimit = 0;
   private readonly running = new Map<string, { t: Torrent; tick: NodeJS.Timeout }>();
   readonly metaDir = join(app.getPath('userData'), 'torrents');
+
+  /** Bytes per second for all torrents together, 0 = no limit. */
+  setSpeedLimit(rate: number): void {
+    this.speedLimit = rate;
+    void this.client?.then((c) => c.throttleDownload(rate > 0 ? rate : -1)).catch(() => {});
+  }
 
   private getClient(): Promise<Client> {
     this.client ??= import('webtorrent').then(({ default: WebTorrent }) => {
       const c = new WebTorrent() as Client;
       // Torrent errors also surface here when a torrent has no listener — never let them throw.
       c.on('error', (e) => console.warn('[torrent]', errText(e)));
+      if (this.speedLimit > 0) c.throttleDownload(this.speedLimit);
       return c;
     });
     return this.client;

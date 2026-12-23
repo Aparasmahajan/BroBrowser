@@ -9,7 +9,10 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-class PageError(val url: String, val title: String, val detail: String, val canProceed: (() -> Unit)? = null)
+class PageError(
+    val url: String, val title: String, val detail: String, val warning: String = "Only continue if you know why this site’s certificate is wrong.",
+    val canProceed: (() -> Unit)? = null,
+)
 
 /** One browser tab. Its page lives in `view`; without one it's asleep and loads when opened. */
 @Stable
@@ -42,6 +45,8 @@ class Tab(val id: Int, val private: Boolean, val profileId: String) {
     var lastUsed = System.currentTimeMillis()
     /** Opened by another tab: closing it goes back there. */
     var opener: Int? = null
+    /** The host whose http:// address was just turned into https://, until its page shows up. */
+    var upgraded: String? = null
 
     val label: String get() = title.ifBlank { if (url.isEmpty()) "New tab" else app.bro.browser.web.prettyUrl(url) }
 }

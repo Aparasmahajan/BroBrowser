@@ -3,6 +3,7 @@ package app.bro.browser.sync
 import android.os.Build
 import android.provider.Settings
 import app.bro.browser.browser.Browser
+import app.bro.browser.browser.Screen
 import app.bro.browser.data.DeviceTab
 import app.bro.browser.data.DeviceTabs
 import app.bro.browser.data.JsonStore
@@ -187,8 +188,12 @@ class SyncManager(private val b: Browser) {
         if (mine.isEmpty()) return
         for ((k, _) in mine) e.put(k, null)
         val pages = mine.map { it.second }.filter { isWeb(it.url) }
-        for (t in pages) b.newTab(t.url, background = true)
-        if (pages.isNotEmpty()) b.say(if (pages.size == 1) "Page from ${paired?.name} opened in a new tab" else "${pages.size} pages from ${paired?.name} opened")
+        val opened = pages.map { b.newTab(it.url, background = true) }
+        opened.lastOrNull()?.let { t ->
+            b.say(if (opened.size == 1) "Page from ${paired?.name} opened in a new tab" else "${opened.size} pages from ${paired?.name} opened", "Show") {
+                if (t in b.tabs) { b.activate(t); b.screen = Screen.Browse }
+            }
+        }
     }
 
     private fun showRemote() {

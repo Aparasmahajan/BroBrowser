@@ -107,6 +107,13 @@
                 </button>
               </div>
             </div>
+            <div class="row" id="ad-sites" hidden>
+              <div class="row-label">
+                <strong>Sites where ads are allowed</strong>
+                <small>Click the shield in the toolbar to add the site you’re on.</small>
+                <div id="ad-sites-list" class="site-chips"></div>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -256,6 +263,23 @@
                 <input id="dl-conn" type="range" min="1" max="16" step="1" value="8" aria-label="Connections per download" />
                 <span id="dl-conn-val" class="mono">8</span>
               </div>
+            </div>
+            <div class="row">
+              <div class="row-label">
+                <strong>Speed limit</strong>
+                <small>Keeps browsing fast while big files come down. File downloads share the limit, and so do torrents;
+                  a video being saved for offline follows it from its next start. Files that can’t be fetched in pieces aren’t limited.</small>
+              </div>
+              <select id="dl-speed" class="select" aria-label="Download speed limit">
+                <option value="0">No limit (default)</option>
+                <option value="256000">256 KB/s</option>
+                <option value="512000">512 KB/s</option>
+                <option value="1000000">1 MB/s</option>
+                <option value="2000000">2 MB/s</option>
+                <option value="5000000">5 MB/s</option>
+                <option value="10000000">10 MB/s</option>
+                <option value="20000000">20 MB/s</option>
+              </select>
             </div>
             <div class="row">
               <div class="row-label">

@@ -4,9 +4,21 @@ import android.app.PictureInPictureParams
 import android.app.SearchManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.drawable.Icon
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
+import android.speech.RecognizerIntent
 import android.util.Rational
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -21,7 +33,10 @@ import app.bro.browser.browser.FileChooserHost
 import app.bro.browser.browser.LibraryView
 import app.bro.browser.browser.Prompt
 import app.bro.browser.browser.Screen
+import app.bro.browser.browser.Tab
 import app.bro.browser.data.isWeb
+import app.bro.browser.sync.parsePairingLink
+import app.bro.browser.web.hostOf
 import app.bro.browser.ui.BroUi
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -48,6 +63,11 @@ class MainActivity : ComponentActivity(), FileChooserHost {
     private val createFile = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { created?.invoke(it.data?.data); created = null }
     private val openFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { opened?.invoke(it); opened = null }
     private val scan = registerForActivityResult(ScanContract()) { r -> r.contents?.let(::onCode) }
+    private val scanAny = registerForActivityResult(ScanContract()) { r -> r.contents?.let { if (parsePairingLink(it) != null) onCode(it) else openText(it) } }
+    private val hear = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r -> r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(::openText) }
+
+    /** Spoken or scanned: into the start page on screen, else a new tab. */
+    private fun openText(text: String) = b.submit(text, b.active?.takeIf { it.url.isEmpty() || b.editingAddress } ?: b.newTab())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -73,14 +93,20 @@ class MainActivity : ComponentActivity(), FileChooserHost {
             NEW_TAB -> b.newTab(editAddress = true)
             NEW_PRIVATE_TAB -> b.newTab(private = true, editAddress = true)
             SHOW_DOWNLOADS -> b.showLibrary(LibraryView.Downloads)
+            SHOW_PLAYING -> b.showPlaying()
+            VOICE -> { b.newTab(); voice() }
+            SCAN -> { b.newTab(); scanAnything() }
         }
     }
 
     /** Hidden from screenshots, screen recording, casting and the recent-apps picture. */
     fun applySecure() {
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(b.prefs.appLock == "off")
         if (b.prefs.hideFromCapture) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
 
+    override fun onStart() { super.onStart(); if (!authenticating) b.lock.returned() }
+    override fun onStop() { super.onStop(); b.onStop(); if (!authenticating) b.lock.left() }
     override fun onResume() { super.onResume(); b.onResume() }
     override fun onPause() { super.onPause(); b.onPause() }
     override fun onDestroy() { b.detach(this); super.onDestroy() }
@@ -117,11 +143,33 @@ class MainActivity : ComponentActivity(), FileChooserHost {
         if (!on) b.active?.view?.web?.evaluateJavascript(PIP_OFF, null)
     }
 
+    // --- Lock -----------------------------------------------------------------------------------
+
+    private var authenticating = false
+
+    /** Fingerprint, face or the phone's PIN. */
+    fun unlock(why: String, then: () -> Unit) {
+        if (authenticating) return
+        if (!b.lock.canLock()) return then()
+        val prompt = BiometricPrompt.Builder(this).setTitle(why)
+        if (Build.VERSION.SDK_INT >= 30) prompt.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+        else @Suppress("DEPRECATION") prompt.setDeviceCredentialAllowed(true)
+        authenticating = true
+        prompt.build().authenticate(CancellationSignal(), mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) { authenticating = false; then() }
+            override fun onAuthenticationError(code: Int, text: CharSequence) {
+                authenticating = false
+                if (code == BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT || code == BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT_PERMANENT) b.say(text.toString())
+            }
+        })
+    }
+
     // --- Asking for things --------------------------------------------------------------------
 
     override fun chooseFiles(intent: Intent, callback: ValueCallback<Array<Uri>>): Boolean {
         files?.onReceiveValue(null)
         files = callback
+        b.lock.expectReturn()
         return runCatching { pickFiles.launch(intent); true }.getOrElse { files = null; false }
     }
 
@@ -130,6 +178,7 @@ class MainActivity : ComponentActivity(), FileChooserHost {
     fun withPermissions(names: List<String>, then: (Boolean) -> Unit) {
         if (names.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) return then(true)
         permission = then
+        b.lock.expectReturn()
         askPermissions.launch(names.toTypedArray())
     }
 
@@ -142,18 +191,40 @@ class MainActivity : ComponentActivity(), FileChooserHost {
 
     fun createDocument(name: String, mime: String, then: (Uri?) -> Unit) {
         created = then
+        b.lock.expectReturn()
         runCatching { createFile.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).putExtra(Intent.EXTRA_TITLE, name)) }
             .onFailure { created = null; then(null) }
     }
 
-    fun openDocument(mimes: Array<String>, then: (Uri?) -> Unit) { opened = then; openFile.launch(mimes) }
+    fun openDocument(mimes: Array<String>, then: (Uri?) -> Unit) { opened = then; b.lock.expectReturn(); openFile.launch(mimes) }
 
-    fun scanCode() = scan.launch(
-        ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt("Scan the code on your computer\n\n\n").setBeepEnabled(false).setOrientationLocked(false),
-    )
+    private fun scanner(hint: String) = ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt("$hint\n\n\n").setBeepEnabled(false).setOrientationLocked(false)
+    fun scanCode() { b.lock.expectReturn(); scan.launch(scanner("Scan the code on your computer")) }
+    fun scanAnything() { b.lock.expectReturn(); scanAny.launch(scanner("Scan a QR code")) }
+
+    fun voice() {
+        b.lock.expectReturn()
+        val ask = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH).putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        runCatching { hear.launch(ask) }.onFailure { b.say("This phone has no voice input. The Google app adds it.") }
+    }
+
+    /** The site as an icon on the home screen. */
+    fun pinToHome(tab: Tab) {
+        val m = getSystemService(ShortcutManager::class.java)
+        if (!m.isRequestPinShortcutSupported) return b.say("Your home screen doesn’t take shortcuts.")
+        val name = tab.label.take(40)
+        val size = 216
+        val pic = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(pic).apply { drawColor(Color.WHITE) }
+        val icon = tab.icon
+        if (icon != null && !icon.isRecycled) canvas.drawBitmap(icon, null, RectF(66f, 66f, 150f, 150f), Paint(Paint.FILTER_BITMAP_FLAG))
+        else canvas.drawText(hostOf(tab.url).removePrefix("www.").take(1).uppercase(), size / 2f, size / 2f + 32f, Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 92f; textAlign = Paint.Align.CENTER; isFakeBoldText = true; color = 0xFF4F46E5.toInt() })
+        val open = Intent(Intent.ACTION_VIEW, Uri.parse(tab.url), this, MainActivity::class.java)
+        m.requestPinShortcut(ShortcutInfo.Builder(this, "site-" + tab.url.hashCode()).setShortLabel(name).setIcon(Icon.createWithAdaptiveBitmap(pic)).setIntent(open).build(), null)
+    }
 
     fun onCode(text: String) {
-        val p = app.bro.browser.sync.parsePairingLink(text)
+        val p = parsePairingLink(text)
         if (p == null) b.say("That isn’t a Bro pairing code.") else b.prompts += Prompt.Pair_(p)
     }
 
@@ -161,7 +232,7 @@ class MainActivity : ComponentActivity(), FileChooserHost {
 
     @android.annotation.SuppressLint("RestrictedApi") // Activity's own public method; androidx marks its override
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
-        if (e.action == KeyEvent.ACTION_DOWN && shortcut(e)) return true
+        if (e.action == KeyEvent.ACTION_DOWN && !b.lock.covers && shortcut(e)) return true
         return super.dispatchKeyEvent(e)
     }
 
@@ -200,6 +271,9 @@ class MainActivity : ComponentActivity(), FileChooserHost {
         const val NEW_TAB = "app.bro.browser.NEW_TAB"
         const val NEW_PRIVATE_TAB = "app.bro.browser.NEW_PRIVATE_TAB"
         const val SHOW_DOWNLOADS = "app.bro.browser.SHOW_DOWNLOADS"
+        const val SHOW_PLAYING = "app.bro.browser.SHOW_PLAYING"
+        const val VOICE = "app.bro.browser.VOICE"
+        const val SCAN = "app.bro.browser.SCAN"
 
         private const val PIP_ON = """(() => {
             let pick = null, best = 0;

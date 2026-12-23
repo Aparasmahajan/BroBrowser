@@ -330,3 +330,5 @@ button.dl-name:hover { text-decoration: underline; }
 .sync-code-side p { margin: 0 0 8px; }
 .sync-code-side .muted { color: var(--muted); }
 .sync-code-actions { display: flex; gap: 8px; margin-top: 12px; }
+
+.site-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }

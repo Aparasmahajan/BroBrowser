@@ -7,10 +7,11 @@
 // instead. The filter lists' fix ("json-prune" scriptlets) reaches the page via
 // an async IPC round trip — after YouTube has already read that data. Here we
 // install the pruning straight into the page's world, synchronously, first.
-import { contextBridge, webFrame } from 'electron';
+import { contextBridge, ipcRenderer, webFrame } from 'electron';
+import { ADS_ALLOWED_HERE } from '../shared/ipc-contract';
 import { HIDE_CSS, YOUTUBE, pruneAdsInPage, skipLeftoverAds } from '../inject/youtube-shield';
 
-if (YOUTUBE.test(location.hostname)) {
+if (YOUTUBE.test(location.hostname) && ipcRenderer.sendSync(ADS_ALLOWED_HERE) !== true) {
   try {
     contextBridge.executeInMainWorld({ func: pruneAdsInPage });
   } catch (e) {

@@ -8,7 +8,8 @@ sealed interface Prompt {
     /** Called if the dialog is dismissed. */
     fun cancel()
 
-    class Permission(val host: String, val what: String, val android: List<String>, val answer: (Boolean) -> Unit) : Prompt { override fun cancel() = answer(false) }
+    /** `remember`: null where the answer can't be kept (private tabs). */
+    class Permission(val host: String, val what: String, val android: List<String>, val remember: ((Boolean) -> Unit)?, val answer: (Boolean) -> Unit) : Prompt { override fun cancel() = answer(false) }
     class OpenApp(val label: String, val intent: Intent, val fallback: (() -> Unit)?) : Prompt { override fun cancel() { fallback?.invoke() } }
     class HttpAuth(val host: String, val realm: String, val answer: (Pair<String, String>?) -> Unit) : Prompt { override fun cancel() = answer(null) }
     class Pair_(val pairing: Paired) : Prompt { override fun cancel() = Unit }

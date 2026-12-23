@@ -3,6 +3,7 @@
 // the Settings page (gear button / Ctrl/Cmd+Shift+S).
 import {
   GROUP_COLORS,
+  type AdblockStats,
   type DownloadInfo,
   type LayoutState,
   type OfflineItem,
@@ -12,6 +13,7 @@ import {
   type TabGroupInfo,
   type TabState,
 } from '../shared/ipc-contract';
+import { hostKey, onList } from '../shared/sites';
 
 const bro = window.bro;
 const $ = <T extends HTMLElement>(id: string): T => {
@@ -36,7 +38,7 @@ $('new-tab').addEventListener('click', () => bro.newTab());
 $('new-private').addEventListener('click', () => bro.runCommand('tab.newPrivate'));
 $('btn-settings').addEventListener('click', () => bro.toggleSettings());
 $('btn-library').addEventListener('click', () => bro.toggleLibrary());
-$('shield').addEventListener('click', () => bro.toggleSettings());
+$('shield').addEventListener('click', () => bro.showAdblockMenu());
 $('btn-webstore').addEventListener('click', () => bro.newTab('https://chromewebstore.google.com/'));
 $('btn-zoom').addEventListener('click', () => bro.runCommand('page.zoomReset'));
 $('btn-profile').addEventListener('click', () => bro.showProfileMenu());
@@ -321,6 +323,7 @@ document.addEventListener(
 
 function render(tabs: TabState[]): void {
   lastTabs = tabs;
+  renderShield();
   if (editingGroup) return; // re-rendering would throw away the name being typed; done on Enter/blur
   const multi = !!profiles && profiles.profiles.length > 1;
   const vertical = document.body.classList.contains('vertical');
@@ -627,9 +630,14 @@ void bro.listTabs().then(render);
 
 // --- Adblock shield counter ------------------------------------------------
 const shieldCount = $('shield-count');
-function renderShield(stats: { enabled: boolean; blocked: number }): void {
+let adStats: AdblockStats | undefined;
+function renderShield(stats = adStats): void {
+  adStats = stats;
+  if (!stats) return;
   shieldCount.textContent = String(stats.blocked);
-  $('shield').classList.toggle('off', !stats.enabled);
+  const allowed = onList(hostKey(lastTabs.find((t) => t.active)?.url ?? ''), stats.offSites);
+  $('shield').classList.toggle('off', !stats.enabled || allowed);
+  $('shield').title = !stats.enabled ? 'Ad blocking is off' : allowed ? 'Ads are allowed on this site' : 'Ads and trackers blocked since Bro started';
 }
 bro.onAdblockStatsChanged(renderShield);
 void bro.getAdblockStats().then(renderShield);
