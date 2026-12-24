@@ -44,6 +44,7 @@ import app.bro.browser.web.translated
 import app.bro.browser.web.untranslated
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -577,7 +578,28 @@ class Browser(val app: Application) {
         return true
     }
 
-    fun openExternal(url: String, tab: Tab) {
+    private fun askTorrent(name: String, otherLabel: String?, other: () -> Unit, start: () -> Unit) {
+        if (prompts.any { it is Prompt.Torrent }) return
+        prompts += Prompt.Torrent(name.take(200), otherLabel, other) { (activity as? MainActivity)?.askNotifications(); start() }
+    }
+
+    /** A .torrent file another app handed over. */
+    fun openTorrentFile(uri: Uri) {
+        scope.launch {
+            val read = withContext(Dispatchers.IO) { runCatching { app.contentResolver.openInputStream(uri)!!.use { it.readBytes() }.let { it to downloads.torrents.aboutFile(it).name } } }
+            val (bytes, name) = read.getOrNull() ?: return@launch say("That torrent can’t be read.")
+            askTorrent(name, null, {}) { downloads.addTorrent("file:$name", bytes) }
+        }
+    }
+
+    /** `leave`: to another app, even if Bro could do it. */
+    fun openExternal(url: String, tab: Tab, leave: Boolean = false) {
+        if (url.startsWith("magnet:", true) && prefs.torrents && !leave) {
+            val name = runCatching { Uri.parse("x://y/?" + url.substringAfter('?')).getQueryParameter("dn") }.getOrNull()
+            return askTorrent(name?.takeIf { it.isNotBlank() } ?: "a magnet link", "Another app", { openExternal(url, tab, leave = true) }) {
+                downloads.addTorrent(url, null, tab.url.takeIf(::isWeb), tab.private, tab.profileId)
+            }
+        }
         val intent = runCatching {
             if (url.startsWith("intent:", true)) Intent.parseUri(url, Intent.URI_INTENT_SCHEME) else Intent(Intent.ACTION_VIEW, Uri.parse(url))
         }.getOrNull() ?: return
@@ -608,9 +630,18 @@ class Browser(val app: Application) {
         (activity as? MainActivity)?.askNotifications()
         when {
             url.startsWith("blob:") -> tab?.view?.web?.let { pages.readBlob(it, url, req) }
-            prefs.askWhereToSave -> prompts += Prompt.Download(req)
-            else -> downloads.start(req)
+            prefs.torrents && isWeb(url) && (mime?.startsWith("application/x-bittorrent") == true || downloads.nameFor(req).endsWith(".torrent", true)) ->
+                askTorrent(downloads.nameFor(req).removeSuffix(".torrent"), "Save the .torrent file", { save(req) }) { downloads.addTorrentFrom(req) }
+            else -> save(req)
         }
+    }
+
+    private fun save(req: DownloadRequest) { if (prefs.askWhereToSave) prompts += Prompt.Download(req) else downloads.start(req) }
+
+    /** An unfinished download goes on from another address; `done` gets an error or null. */
+    fun continueDownload(id: String, url: String, done: (String?) -> Unit) {
+        val d = downloads.get(id) ?: return
+        scope.launch { done(downloads.continueWith(id, url, runCatching { WebProfiles.cookies(d.private, d.profileId).getCookie(url.trim()) }.getOrNull())) }
     }
 
     // --- Tools ------------------------------------------------------------------------------

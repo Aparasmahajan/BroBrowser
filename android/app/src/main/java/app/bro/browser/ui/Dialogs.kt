@@ -53,6 +53,12 @@ fun Dialogs(b: Browser, act: MainActivity) {
                     }
                 }, confirmButton = { TextButton({ done(); p.answer(user to pass) }) { Text("Sign in") } }, dismissButton = { TextButton(cancel) { Text("Cancel") } })
             }
+            is Prompt.Torrent -> AlertDialog(cancel, title = { Text("Download this torrent?") }, text = {
+                Text("${p.name}\n\nTorrents come from other people’s computers, and they can see your internet address. Bro stops sharing when the download is done.")
+            }, confirmButton = { TextButton({ done(); p.start() }) { Text("Download") } }, dismissButton = {
+                p.otherLabel?.let { TextButton({ done(); p.other() }) { Text(it) } }
+                TextButton(cancel) { Text("Cancel") }
+            })
             is Prompt.Download -> LaunchedEffect(p) {
                 done()
                 val name = b.downloads.nameFor(p.request)

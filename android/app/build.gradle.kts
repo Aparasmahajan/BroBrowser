@@ -20,8 +20,8 @@ android {
         applicationId = "app.bro.browser"
         minSdk = 29
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
     }
 
     signingConfigs {
@@ -89,6 +89,10 @@ dependencies {
     implementation(libs.zxing)
     implementation(libs.youtubedl)
     implementation(libs.youtubedl.ffmpeg)
+    implementation(libs.libtorrent)
+    implementation(libs.libtorrent.arm64)
+    implementation(libs.libtorrent.arm)
+    implementation(libs.libtorrent.x64)
     testImplementation(libs.junit)
 }
 

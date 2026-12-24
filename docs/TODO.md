@@ -29,7 +29,6 @@ _Nothing right now._
 ## Not built
 
 - [ ] **Android: targetSdk 37** — needs the local-network permission flow for sync first.
-- [ ] **Android: torrents** — magnet links are passed to another app.
 - [ ] **`chrome.webNavigation` for extensions** — missing in `electron-chrome-extensions`;
   uBlock (installed in the dev profile) logs errors because of it. Reinstalling
   the extension does not help. Could be shimmed from `webContents` navigation events.
@@ -40,9 +39,10 @@ _Nothing right now._
   - [x] 2026-10-13 Priority per download (High / Normal / Low) — sets the queue order.
   - [ ] Move up/down within a priority; high priority also getting more connections.
   - [x] 2026-12-24 Global speed limit (Settings → Downloads): files, torrents and yt-dlp.
-  - [ ] Optional per-download limit (`rate-limit.ts` in `SegmentedJob`; Chromium-engine items can
-        only be paused/resumed, not throttled; WebTorrent has `throttleDownload`).
-  - [x] 2026-10-13 Pause all / Resume all.  [ ] “Start queued downloads at a set time” (scheduler).
+  - [x] 2026-12-24 Limit per download (not for Chromium-engine items: they can't be throttled).
+  - [x] 2026-10-13 Pause all / Resume all.
+  - [x] 2026-12-24 Scheduler: download hours for the queue, "Start at" per download. Only while Bro is open.
+  - [x] 2026-12-24 Continue an unfinished download with a new link, or by downloading the file again.
 
 - [ ] **Torrents — follow-ups** (magnet + .torrent support done 2026-10-13):
   - [ ] Optional seeding (ratio / time limit) — today a torrent stops when it finishes.
@@ -90,6 +90,8 @@ _Nothing right now._
   only `winCodeSign-2.6.0` is needed.
 
 ## Done
+
+- [x] 2026-12-24 **Android 1.2**: torrents, limit and start time per download, download hours, continue with a new link.
 
 - [x] 2026-12-24 **Android 1.1**: app lock, background play, listen to a page, translate, per-site settings,
   https first, clean links, cookie notices, speed limit, widget, tile, voice and QR. Desktop: allow ads per site.

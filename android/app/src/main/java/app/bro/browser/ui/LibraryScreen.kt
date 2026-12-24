@@ -5,6 +5,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
@@ -20,6 +22,9 @@ import app.bro.browser.data.Bookmark
 import app.bro.browser.downloads.Download
 import app.bro.browser.downloads.DownloadRequest
 import app.bro.browser.downloads.DownloadStatus
+import app.bro.browser.downloads.TorrentFile
+import app.bro.browser.downloads.nextTime
+import app.bro.browser.downloads.whenText
 import app.bro.browser.offline.OfflineItem
 import app.bro.browser.offline.OfflineStatus
 import app.bro.browser.web.prettyUrl
@@ -141,12 +146,19 @@ private fun Sessions(b: Browser, hit: (List<String>) -> Boolean) {
 private fun Downloads(b: Browser, act: MainActivity, hit: (List<String>) -> Boolean) {
     val list by b.downloads.list.collectAsState()
     val speeds by b.downloads.speeds.collectAsState()
-    var menu by remember { mutableStateOf<Download?>(null) }
-    var add by remember { mutableStateOf(false) }
-    val open = { d: Download -> runCatching { act.startActivity(b.downloads.openIntent(d)) }.onFailure { b.say("No app on this phone opens ${d.name.substringAfterLast('.', "that")} files.") } }
+    val peers by b.downloads.peers.collectAsState()
+    var menu by remember { mutableStateOf<String?>(null) }
+    var dialog by remember { mutableStateOf<(@Composable () -> Unit)?>(null) }
+    val close = { dialog = null }
+    val view = { i: android.content.Intent?, name: String -> runCatching { act.startActivity(i!!) }.onFailure { b.say(if (i == null) "The file is gone." else "No app on this phone opens ${name.substringAfterLast('.', "that")} files.") }; Unit }
+    val files = { d: Download -> dialog = { TorrentFiles(b, d.id, close) { f -> b.downloads.openTorrentFile(f) { view(it, f.path) } } } }
+    val open = { d: Download ->
+        val own = if (d.source != null) b.downloads.torrents.files(d.id).filter { it.on && !it.pad } else emptyList()
+        if (d.source == null) view(b.downloads.openIntent(d), d.name) else if (own.size == 1) b.downloads.openTorrentFile(own[0]) { view(it, own[0].path) } else files(d)
+    }
     Column {
         Row(Modifier.padding(horizontal = 12.dp)) {
-            TextButton({ add = true }) { Text("New download") }
+            TextButton({ dialog = { AskText("New download", "", "Link or magnet link", "Download", close) { u -> newDownload(b, act, u.trim()) } } }) { Text("New download") }
             if (list.any { it.status == DownloadStatus.Downloading || it.status == DownloadStatus.Queued }) TextButton({ b.downloads.pauseAll() }) { Text("Pause all") }
             if (list.any { it.status == DownloadStatus.Paused }) TextButton({ b.downloads.resumeAll() }) { Text("Resume all") }
         }
@@ -155,44 +167,111 @@ private fun Downloads(b: Browser, act: MainActivity, hit: (List<String>) -> Bool
                 val size = if (d.total > 0) "${bytes(d.received)} of ${bytes(d.total)}" else bytes(d.received)
                 val speed = speeds[d.id] ?: 0
                 val left = if (speed > 0 && d.total > 0) (d.total - d.received) / speed else -1
-                val text = when (d.status) {
-                    DownloadStatus.Completed -> "${bytes(d.received)} · ${prettyUrl(d.url).substringBefore('/').take(40)} · ${ago(d.finished ?: d.started)}"
-                    DownloadStatus.Downloading -> size + (if (speed > 0) " · ${bytes(speed)}/s" else "") + (if (left >= 0) " · ${if (left < 60) "$left s" else "${left / 60} min"} left" else "")
-                    DownloadStatus.Queued -> "Waiting its turn"
+                val now = when (d.status) {
+                    DownloadStatus.Completed -> "${bytes(d.received)} · ${if (d.source != null) "Torrent" else prettyUrl(d.url).substringBefore('/').take(40)} · ${ago(d.finished ?: d.started)}"
+                    DownloadStatus.Downloading -> if (d.source != null && d.total < 0) "Looking for peers" else size + (if (speed > 0) " · ${bytes(speed)}/s" else "") + (if (left >= 0) " · ${if (left < 60) "$left s" else "${left / 60} min"} left" else "") + (peers[d.id]?.let { " · ${plural(it, "peer")}" } ?: "")
+                    DownloadStatus.Queued -> (b.downloads.startsAt(d)?.let { "Starts ${whenText(b.app, it)}" } ?: "Waiting its turn") + if (d.received > 0) " · $size" else ""
                     DownloadStatus.Paused -> "Paused · $size"
                     DownloadStatus.Waiting -> "${d.error} · $size"
-                    DownloadStatus.Failed -> d.error ?: "Failed"
+                    DownloadStatus.Failed -> (d.error ?: "Failed") + if (d.received > 0) " · $size" else ""
                 }
-                Row2(d.name, text, danger = d.status == DownloadStatus.Failed, icon = { Icon(fileIcon(d.mime), null) }, onLong = { menu = d }, end = {
+                val text = if (d.speedLimit > 0 && d.status != DownloadStatus.Completed) "$now · max ${speedName(d.speedLimit)}" else now
+                Row2(d.name, text, danger = d.status == DownloadStatus.Failed, icon = { Icon(fileIcon(d.mime), null) }, onLong = { menu = d.id }, end = {
                     Row {
                         when (d.status) {
                             DownloadStatus.Downloading, DownloadStatus.Queued -> IconButton({ b.downloads.pause(d.id) }) { Icon(Icons.Filled.Pause, "Pause") }
                             DownloadStatus.Paused, DownloadStatus.Waiting -> IconButton({ b.downloads.resume(d.id) }) { Icon(Icons.Filled.PlayArrow, "Resume") }
-                            DownloadStatus.Failed -> IconButton({ b.downloads.retry(d.id) }) { Icon(Icons.Filled.Refresh, "Try again") }
+                            DownloadStatus.Failed -> IconButton({ b.downloads.retry(d.id) }) { Icon(Icons.Filled.Refresh, if (d.received > 0) "Continue" else "Try again") }
                             else -> Unit
                         }
-                        IconButton({ menu = d }) { Icon(Icons.Filled.MoreVert, "Options") }
+                        IconButton({ menu = d.id }) { Icon(Icons.Filled.MoreVert, "Options") }
                     }
-                }) { if (d.status == DownloadStatus.Completed) open(d) else menu = d }
+                }) { if (d.status == DownloadStatus.Completed) open(d) else menu = d.id }
                 if (d.status == DownloadStatus.Downloading) { if (d.total > 0) LinearProgressIndicator({ d.received.toFloat() / d.total }, Modifier.fillMaxWidth().padding(horizontal = 16.dp), drawStopIndicator = {}) else LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) }
             }
         }
     }
-    menu?.let { d ->
+    list.find { it.id == menu }?.let { d ->
         Sheet({ menu = null }) {
             val run = { f: () -> Unit -> { menu = null; f() } }
-            if (d.status == DownloadStatus.Completed) {
-                IconRow(Icons.Outlined.FileOpen, "Open", onClick = run { open(d) })
-                IconRow(Icons.Outlined.Share, "Share", onClick = run { runCatching { act.startActivity(b.downloads.shareIntent(d)) } })
+            val done = d.status == DownloadStatus.Completed
+            if (done) {
+                IconRow(Icons.Outlined.FileOpen, if (d.source == null) "Open" else "Files", onClick = run { open(d) })
+                if (d.source == null) IconRow(Icons.Outlined.Share, "Share", onClick = run { runCatching { act.startActivity(b.downloads.shareIntent(d)) } })
+            } else {
+                if (d.status == DownloadStatus.Failed && d.received > 0) IconRow(Icons.Outlined.PlayArrow, "Continue", "From ${bytes(d.received)}", onClick = run { b.downloads.retry(d.id) })
+                if (d.status != DownloadStatus.Downloading) IconRow(Icons.Outlined.Bolt, "Start now", "Whatever the queue or the hours", onClick = run { act.askNotifications(); b.downloads.startNow(d.id) })
+                IconRow(Icons.Outlined.Schedule, "Start at…", d.startAt?.let { "Starts ${whenText(b.app, it)}" }, onClick = run {
+                    dialog = { AskTime("Start this download at", d.startAt?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalTime().toString().take(5) } ?: "01:00", "Set", close) { t -> act.askNotifications(); b.downloads.setStart(d.id, nextTime(t)) } }
+                })
+                IconRow(Icons.Outlined.Speed, "Speed limit…", if (d.speedLimit > 0) speedName(d.speedLimit) else "None of its own", onClick = run { dialog = { SpeedLimit(d.speedLimit, close) { b.downloads.setLimit(d.id, it) } } })
+                if (d.source != null && b.downloads.torrents.files(d.id).isNotEmpty()) IconRow(Icons.Outlined.Checklist, "Choose files…", onClick = run { files(d) })
+                if (d.source == null) IconRow(Icons.Outlined.AddLink, "Continue with a new link…", "For when the old one has expired", onClick = run { dialog = { NewLink(b, d, close) } })
             }
-            IconRow(Icons.Outlined.ContentCopy, "Copy link", onClick = run { copyText(act, d.url) })
-            IconRow(Icons.Filled.Close, if (d.status == DownloadStatus.Completed) "Remove from list" else "Cancel and remove", onClick = run { b.downloads.remove(d.id) })
-            if (d.status == DownloadStatus.Completed) IconRow(Icons.Outlined.Delete, "Delete file", danger = true, onClick = run { b.downloads.remove(d.id, deleteFile = true) })
+            if (!d.private) d.referer?.let { page -> IconRow(Icons.Outlined.Public, "Open the page it came from", onClick = run { b.newTab(page); b.screen = Screen.Browse }) }
+            if (d.source != "file") IconRow(Icons.Outlined.ContentCopy, "Copy link", onClick = run { copyText(act, d.url) })
+            IconRow(Icons.Filled.Close, if (done) "Remove from list" else "Cancel and remove", onClick = run { b.downloads.remove(d.id) })
+            if (done) IconRow(Icons.Outlined.Delete, if (d.source == null) "Delete file" else "Delete files", danger = true, onClick = run { b.downloads.remove(d.id, deleteFile = true) })
         }
     }
-    if (add) AskText("New download", "", "Link", "Download", { add = false }) { u -> val url = u.trim(); if (app.bro.browser.data.isWeb(url)) { act.askNotifications(); b.downloads.start(DownloadRequest(url, profileId = b.profileId)) } else b.say("That isn’t a web address.") }
+    dialog?.invoke()
 }
 
+private fun newDownload(b: Browser, act: MainActivity, url: String) {
+    act.askNotifications()
+    when {
+        url.startsWith("magnet:", true) -> b.downloads.addTorrent(url)
+        !app.bro.browser.data.isWeb(url) -> b.say("That isn’t a web address or a magnet link.")
+        url.substringBefore('?').endsWith(".torrent", true) -> b.downloads.addTorrentFrom(DownloadRequest(url, profileId = b.profileId))
+        else -> b.downloads.start(DownloadRequest(url, profileId = b.profileId))
+    }
+}
+
+private fun speedName(rate: Long) = SPEEDS.find { it.first == rate }?.second ?: "${bytes(rate)}/s"
+
+@Composable
+private fun SpeedLimit(now: Long, close: () -> Unit, pick: (Long) -> Unit) = AlertDialog(close, title = { Text("Speed limit") }, text = {
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        for ((v, name) in SPEEDS) Row2(if (v == 0L) "None of its own" else name, end = { RadioButton(v == now, null) }) { close(); pick(v) }
+    }
+}, confirmButton = { TextButton(close) { Text("Cancel") } })
+
+/** Asks for another address of the same file; stays open until it's the right one. */
+@Composable
+private fun NewLink(b: Browser, d: Download, close: () -> Unit) {
+    var url by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(close, title = { Text("Continue with a new link") }, text = {
+        Column {
+            Text("Copy the download link again on the page this file came from, and paste it here. What you already have is kept.")
+            OutlinedTextField(url, { url = it; error = null }, Modifier.fillMaxWidth().padding(top = 12.dp), label = { Text("Link") }, singleLine = true, isError = error != null, supportingText = (if (busy) "Checking that it’s the same file…" else error)?.let { { Text(it) } })
+        }
+    }, confirmButton = { TextButton({ busy = true; b.continueDownload(d.id, url) { e -> busy = false; error = e; if (e == null) close() } }, enabled = !busy && url.isNotBlank()) { Text("Continue") } }, dismissButton = { TextButton(close) { Text("Cancel") } })
+}
+
+/** A torrent's files: which to download, and once it's done, a way to open them. */
+@Composable
+private fun TorrentFiles(b: Browser, id: String, close: () -> Unit, open: (TorrentFile) -> Unit) {
+    val list by b.downloads.list.collectAsState()
+    val d = list.find { it.id == id } ?: return
+    val done = d.status == DownloadStatus.Completed
+    val before = remember { b.downloads.torrents.files(id) }
+    var files by remember { mutableStateOf(before) }
+    val shown = files.withIndex().filter { !it.value.pad && (!done || it.value.on) }
+    AlertDialog(close, title = { Text(if (done) "Files" else "Choose files") }, text = {
+        LazyColumn {
+            items(shown.size) { n ->
+                val (i, f) = shown[n]
+                val flip = { files = files.toMutableList().also { it[i] = f.copy(on = !f.on) } }
+                Row2(f.path.substringAfter('/'), bytes(f.size), end = if (done) null else { { Checkbox(f.on, null) } }) { if (done) open(f) else flip() }
+            }
+        }
+    }, confirmButton = {
+        if (done) TextButton(close) { Text("Done") }
+        else TextButton({ close(); if (files != before) b.downloads.torrents.setFiles(id, files, !d.private) }, enabled = shown.any { it.value.on }) { Text("Save") }
+    }, dismissButton = if (done) null else { { TextButton(close) { Text("Cancel") } } })
+}
 
 private fun fileIcon(mime: String) = when (mime.substringBefore('/')) {
     "image" -> Icons.Outlined.Image; "video" -> Icons.Outlined.Movie; "audio" -> Icons.Outlined.MusicNote

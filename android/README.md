@@ -20,14 +20,14 @@ ones and `x86_64` for emulators.
 | **Safer links** | Tries https first and asks before opening a page without it; removes tracking codes from links. |
 | **Listen** | Background play for videos and music (off by default) with notification and headset controls; **Listen to this page** reads an article aloud with the phone's own voice. |
 | **Profiles** | Separate sign-ins, history and bookmarks (WebView multi-profile). |
-| **Downloads** | Up to 16 connections, queue, pause / resume / retry, continue after restarts, speed limit, into the phone's Downloads. |
+| **Downloads** | Up to 16 connections, queue, pause / resume / retry, continue after restarts, into the phone's Downloads. Speed limit for all and for each; download hours and "start at" (also after a restart); continue an expired download with a new link. |
+| **Torrents** | Magnet links and .torrent files, by libtorrent: choose files, pause, continue. Stops sharing when done. |
 | **Offline** | Saves pages, and videos with yt-dlp + ffmpeg: quality, subtitles, playlists; built-in player that remembers where you stopped. |
 | **Quick ways in** | Home-screen search widget, sites on the home screen, voice search, QR codes. |
 | **Also** | Translate (through Google Translate, which gets the page's address), site-search keywords, reader view, find in page, picture-in-picture, web panels, command search, sessions, desktop sites, dark pages, backup files shared with the desktop. |
 | **Sync** | See [docs/SYNC.md](../docs/SYNC.md). |
 
-Not on Android: Chrome extensions (WebView can't run them), torrents (magnet links open in a torrent
-app), window opacity and click-through.
+Not on Android: Chrome extensions (WebView can't run them), window opacity and click-through.
 
 ## Build
 

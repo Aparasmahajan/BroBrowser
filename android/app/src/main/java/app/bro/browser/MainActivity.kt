@@ -87,7 +87,7 @@ class MainActivity : ComponentActivity(), FileChooserHost {
 
     private fun handle(i: Intent?) {
         when (i?.action) {
-            Intent.ACTION_VIEW -> i.dataString?.let { if (isWeb(it)) b.newTab(it) else b.open(it) }
+            Intent.ACTION_VIEW -> i.dataString?.let { if (isWeb(it)) b.newTab(it) else if (it.startsWith("content:")) b.openTorrentFile(i.data!!) else b.open(it) }
             Intent.ACTION_WEB_SEARCH -> i.getStringExtra(SearchManager.QUERY)?.let { b.submit(it, b.newTab()) }
             Intent.ACTION_SEND -> i.getStringExtra(Intent.EXTRA_TEXT)?.let { t -> b.submit(Regex("https?://\\S+").find(t)?.value ?: t, b.newTab()) }
             NEW_TAB -> b.newTab(editAddress = true)

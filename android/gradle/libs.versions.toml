@@ -4,6 +4,7 @@ kotlin = "2.5.0"
 composeBom = "2026.12.00"
 media3 = "1.11.2"
 youtubedl = "0.18.1"
+libtorrent = "2.1.0-39"
 
 [libraries]
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
@@ -21,6 +22,10 @@ media3-ui = { module = "androidx.media3:media3-ui", version.ref = "media3" }
 zxing = { module = "com.journeyapps:zxing-android-embedded", version = "4.3.0" }
 youtubedl = { module = "io.github.junkfood02.youtubedl-android:library", version.ref = "youtubedl" }
 youtubedl-ffmpeg = { module = "io.github.junkfood02.youtubedl-android:ffmpeg", version.ref = "youtubedl" }
+libtorrent = { module = "org.libtorrent4j:libtorrent4j", version.ref = "libtorrent" }
+libtorrent-arm64 = { module = "org.libtorrent4j:libtorrent4j-android-arm64", version.ref = "libtorrent" }
+libtorrent-arm = { module = "org.libtorrent4j:libtorrent4j-android-arm", version.ref = "libtorrent" }
+libtorrent-x64 = { module = "org.libtorrent4j:libtorrent4j-android-x86_64", version.ref = "libtorrent" }
 junit = { module = "junit:junit", version = "4.13.2" }
 
 [plugins]

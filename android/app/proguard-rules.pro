@@ -9,3 +9,5 @@
 -dontwarn org.objectweb.asm.**
 -dontwarn com.github.luben.zstd.**
 -dontwarn org.brotli.dec.**
+# libtorrent calls back into these from native code.
+-keep class org.libtorrent4j.** { *; }

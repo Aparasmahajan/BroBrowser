@@ -1,6 +1,7 @@
 // The single source of truth for every IPC channel name and payload shape.
 // Both the main process and the preload bridge import from here so the two
 // sides can never drift apart.
+import type { Hours } from './hours';
 import type { DeviceTabs, SyncState } from './sync';
 import type { CommandId, CustomShortcut, ShortcutGroupId, ShortcutsState } from './shortcuts';
 
@@ -124,6 +125,9 @@ export const Channel = {
   ClearDownloads: 'dl:clear',           // remove finished/failed entries from the list
   ChooseDownloadDir: 'dl:choose-dir',   // invoke → string | null (picked folder)
   SetDownloadPriority: 'dl:priority',   // payload: { id, priority: DownloadPriority }
+  SetDownloadLimit: 'dl:limit',         // payload: { id, limit } (bytes/s, 0 = none of its own)
+  SetDownloadStart: 'dl:start-at',      // payload: { id, at } (ms, 0 = as soon as there's room)
+  ContinueDownload: 'dl:new-link',      // invoke { id, url } → string | null (error)
   AddDownload: 'dl:add',                // invoke url | magnet → string | null (error)
   OpenDownloadsFolder: 'dl:open-folder',
   PauseAllDownloads: 'dl:pause-all',
@@ -225,6 +229,9 @@ export interface DownloadInfo {
   finished?: number;
   private: boolean;      // from a private tab: never written to disk-backed history
   profileId: string;
+  speedLimit?: number;   // bytes/s for this one, on top of the limit for all
+  startsAt?: number;     // queued until this time (its own, or the next download hours)
+  referrer?: string;     // the page it came from
 }
 
 /** What "Save for offline" keeps: page + its videos, only the videos, only the page, or a whole playlist. */
@@ -366,6 +373,7 @@ export interface Prefs {
   downloadConnections: number;   // max parallel connections per download (1–16)
   maxDownloads: number;          // downloads running at once (1–10); the rest wait in the queue
   downloadSpeedLimit: number;    // bytes per second for Bro's downloads together, 0 = no limit
+  downloadHours: Hours;          // the queue only runs at this time of day
   torrents: boolean;             // open magnet links and .torrent files in Bro (off = hand them to the system)
   videoQuality: number;          // offline videos: max height (360/480/720/1080), 0 = best, -1 = audio only
   videoSubtitles: boolean;       // offline videos: also save English subtitles
@@ -548,6 +556,10 @@ export interface BroApi {
   clearDownloads(): void;
   chooseDownloadDir(): Promise<string | null>;
   setDownloadPriority(id: string, priority: DownloadPriority): void;
+  setDownloadLimit(id: string, limit: number): void;
+  setDownloadStart(id: string, at: number): void;
+  /** Carry on an unfinished download from another address of the same file. */
+  continueDownload(id: string, url: string): Promise<string | null>;
   addDownload(url: string): Promise<string | null>;
   openDownloadsFolder(): void;
   pauseAllDownloads(): void;

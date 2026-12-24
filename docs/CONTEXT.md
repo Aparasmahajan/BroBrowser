@@ -113,6 +113,15 @@ is supported by the code but not built here.
   `npm install --install-links` so the stub is copied, not linked. Result: TCP/uTP peers, DHT,
   trackers; no browser (WebRTC) peers. Torrents stop when done (no seeding); the .torrent is kept
   in `userData/torrents/<infohash>.torrent` so a stopped one resumes (WebTorrent re-checks pieces).
+- A torrent's own speed limit: WebTorrent only throttles the whole client, so `torrents.ts` delays each
+  wire's `_write` callback by the download's `RateLimiter`.
+- Download hours (`shared/hours.ts`, phone: `Hours.kt`) hold torrents and files ≥ 20 MB. `forced`
+  ("Start now") and `anytime` (its own start time came) skip them. Continuing with another link compares
+  the size and the first 64 KB already on disk before anything is written.
+- Android torrents: libtorrent4j (`TorrentEngine.kt`). Names are cleaned (`layout`), because Android's
+  shared storage refuses `:` and `?`; a magnet gets `DEFAULT_DONT_DOWNLOAD` until they are known. Android 10
+  can't write to Downloads by path: files are copied there through MediaStore at the end. One exact alarm
+  (`Alarms.kt`) wakes the queue; `USE_EXACT_ALARM` would need a declaration on Google Play.
 - Bro pauses a Chromium item itself while it probes ranges or while the item waits in the queue;
   the `held` set stops that pause from being shown as (or counted as) the user's.
 - Chromium allows 6 connections per host, shared by the session's `net.request`s: a new download

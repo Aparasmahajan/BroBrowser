@@ -131,3 +131,13 @@ fun shareText(c: Context, text: String, title: String? = null) = runCatching {
 fun ago(ts: Long): String = if (System.currentTimeMillis() - ts < 60_000) "just now" else DateUtils.getRelativeTimeSpanString(ts, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
 fun bytes(n: Long): String { if (n < 0) return "?"; var x = n.toDouble(); var i = 0; val u = listOf("B", "KB", "MB", "GB"); while (x >= 1000 && i < 3) { x /= 1000; i++ }; return if (i == 0 || x >= 100) "%.0f %s".format(x, u[i]) else "%.1f %s".format(x, u[i]) }
 fun plural(n: Int, one: String, many: String = one + "s") = "$n ${if (n == 1) one else many}"
+
+/** Asks for a time of day, "HH:MM". */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AskTime(title: String, initial: String, ok: String = "Save", onDismiss: () -> Unit, onOk: (String) -> Unit) {
+    val c = androidx.compose.ui.platform.LocalContext.current
+    val s = rememberTimePickerState(initial.substringBefore(':').toInt(), initial.substringAfter(':').toInt(), android.text.format.DateFormat.is24HourFormat(c))
+    AlertDialog(onDismiss, title = { Text(title) }, text = { TimeInput(s) },
+        confirmButton = { TextButton({ onDismiss(); onOk("%02d:%02d".format(java.util.Locale.ROOT, s.hour, s.minute)) }) { Text(ok) } }, dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
+}

@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
+import android.os.PowerManager
 import app.bro.browser.MainActivity
 import app.bro.browser.R
 import app.bro.browser.browser.Browser
@@ -21,17 +22,20 @@ import kotlinx.coroutines.launch
 /** Keeps downloads and offline saves going while Bro is in the background, with a progress notification. */
 class TransferService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var awake: PowerManager.WakeLock? = null
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val b = Browser.get(application)
         if (intent?.action == PAUSE) {
-            b.downloads.pauseAll()
+            b.downloads.pauseAll(waiting = false)
             b.offline.pauseAll()
         }
         startForeground(ID, build(b), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         if (!running) {
             running = true
+            // The screen may be off all night: keep the processor going while there's work.
+            awake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bro:downloads").apply { acquire(6 * 3600_000L) }
             scope.launch {
                 while (busy(b)) {
                     getSystemService(NotificationManager::class.java).notify(ID, build(b))
@@ -46,12 +50,13 @@ class TransferService : Service() {
 
     /** Android 15+ limits this kind of service to six hours a day: pause, to carry on next time. */
     override fun onTimeout(startId: Int, fgsType: Int) {
-        Browser.running?.run { downloads.pauseAll(); offline.pauseAll() }
+        Browser.running?.run { downloads.pauseAll(waiting = false); offline.pauseAll() }
         stopSelf()
     }
 
     override fun onDestroy() {
         running = false
+        awake?.takeIf { it.isHeld }?.release()
         scope.cancel()
     }
 

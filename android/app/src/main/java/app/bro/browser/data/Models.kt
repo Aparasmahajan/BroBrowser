@@ -67,6 +67,8 @@ data class Prefs(
     val backgroundPlay: Boolean = false,
     val translateTo: String = "", // "" = the phone's language
     val downloadSpeedLimit: Long = 0, // bytes per second for all downloads together, 0 = none
+    val downloadHours: app.bro.browser.downloads.Hours = app.bro.browser.downloads.Hours(), // the queue only runs at this time of day
+    val torrents: Boolean = true, // open magnet links and .torrent files in Bro
 )
 
 /** What you chose for one site; null = as everywhere. Never synced. */

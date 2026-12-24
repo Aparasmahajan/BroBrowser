@@ -183,6 +183,9 @@ export function registerIpc(browser: Browser): void {
   on(Channel.SetDownloadPriority, (_e, p: { id: string; priority: DownloadPriority }) =>
     browser.downloads.setPriority(String(p.id), p.priority),
   );
+  on(Channel.SetDownloadLimit, (_e, p: { id: string; limit: number }) => browser.downloads.setLimit(String(p?.id), Number(p?.limit)));
+  on(Channel.SetDownloadStart, (_e, p: { id: string; at: number }) => browser.downloads.setStart(String(p?.id), Number(p?.at)));
+  handle(Channel.ContinueDownload, (_e, p: { id: string; url: string }) => browser.downloads.continueWith(String(p?.id), String(p?.url ?? '')));
   handle(Channel.AddDownload, (_e, url: string) => browser.addDownload(String(url ?? '')));
   on(Channel.OpenDownloadsFolder, () => browser.downloads.openFolder());
   on(Channel.PauseAllDownloads, () => browser.downloads.pauseAll());

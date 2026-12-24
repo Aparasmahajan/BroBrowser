@@ -87,6 +87,14 @@ fun SettingsScreen(b: Browser, act: MainActivity) {
             Choice("Connections per download", listOf(1, 2, 4, 6, 8, 16).map { it to "$it" }, p.downloadConnections, { dialog = it }, close) { v -> set { it.copy(downloadConnections = v) } }
             Choice("Downloads at once", (1..6).map { it to "$it" }, p.maxDownloads, { dialog = it }, close) { v -> set { it.copy(maxDownloads = v) }; b.downloads.schedule() }
             Choice("Speed limit", SPEEDS, p.downloadSpeedLimit, { dialog = it }, close) { v -> set { it.copy(downloadSpeedLimit = v) } }
+            val hours = { h: app.bro.browser.downloads.Hours -> set { it.copy(downloadHours = h) }; b.downloads.schedule() }
+            SwitchRow("Download hours", "Big files and torrents wait in the queue and only run between two times. Files under 20 MB don’t wait, and “Start now” always works.", p.downloadHours.on) { on -> if (on) act.askNotifications(); hours(p.downloadHours.copy(on = on)) }
+            val clock = { t: String -> app.bro.browser.downloads.clockText(act, app.bro.browser.downloads.nextTime(t)) }
+            if (p.downloadHours.on) {
+                Row2("From", clock(p.downloadHours.from)) { dialog = { AskTime("Start downloads at", p.downloadHours.from, onDismiss = close) { t -> hours(p.downloadHours.copy(from = t)) } } }
+                Row2("Until", clock(p.downloadHours.to)) { dialog = { AskTime("Stop downloads at", p.downloadHours.to, onDismiss = close) { t -> hours(p.downloadHours.copy(to = t)) } } }
+            }
+            SwitchRow("Open torrents in Bro", "Magnet links and .torrent files. Off: another app gets them", p.torrents) { on -> set { it.copy(torrents = on) } }
             Choice("Offline video quality", QUALITIES, p.videoQuality, { dialog = it }, close) { v -> set { it.copy(videoQuality = v) } }
             SwitchRow("Save English subtitles", null, p.videoSubtitles) { on -> set { it.copy(videoSubtitles = on) } }
 
@@ -104,7 +112,7 @@ fun SettingsScreen(b: Browser, act: MainActivity) {
     dialog?.invoke()
 }
 
-private val SPEEDS = listOf(0L to "None") + listOf(256_000L, 512_000L, 1_000_000L, 2_000_000L, 5_000_000L, 10_000_000L, 20_000_000L).map { it to "${bytes(it).replace(".0", "")}/s" }
+internal val SPEEDS = listOf(0L to "None") + listOf(256_000L, 512_000L, 1_000_000L, 2_000_000L, 5_000_000L, 10_000_000L, 20_000_000L).map { it to "${bytes(it).replace(".0", "")}/s" }
 
 private val LANGUAGES = listOf("" to "The phone’s language") + listOf("ar", "bn", "zh-CN", "nl", "en", "fr", "de", "gu", "hi", "id", "it", "ja", "kn", "ko", "ml", "mr", "pl", "pt", "pa", "ru", "es", "ta", "te", "th", "tr", "uk", "ur", "vi")
     .map { it to java.util.Locale.forLanguageTag(it).let { l -> l.getDisplayLanguage(java.util.Locale.ENGLISH) } }.sortedBy { it.second }

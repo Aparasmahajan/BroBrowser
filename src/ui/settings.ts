@@ -253,6 +253,8 @@ bro.onOverlayModeChanged(renderOverlay);
 
 // --- On startup ------------------------------------------------------------
 const startupRadios = document.querySelectorAll<HTMLInputElement>('input[name="startup"]');
+const dlFrom = $<HTMLInputElement>('dl-from');
+const dlTo = $<HTMLInputElement>('dl-to');
 function renderPrefs(p: Prefs): void {
   startupRadios.forEach((r) => (r.checked = r.value === p.startup));
   $('dl-dir').textContent = p.downloadDir || 'Your Downloads folder';
@@ -263,6 +265,10 @@ function renderPrefs(p: Prefs): void {
   $('dl-conn-val').textContent = String(p.downloadConnections);
   $<HTMLSelectElement>('dl-max').value = String(p.maxDownloads);
   $<HTMLSelectElement>('dl-speed').value = String(p.downloadSpeedLimit);
+  $('dl-hours').setAttribute('aria-checked', String(p.downloadHours.on));
+  $('dl-hours-text').textContent = p.downloadHours.on ? 'ON' : 'OFF';
+  dlFrom.value = p.downloadHours.from;
+  dlTo.value = p.downloadHours.to;
   $('dl-torrents').setAttribute('aria-checked', String(p.torrents));
   $('dl-torrents-text').textContent = p.torrents ? 'ON' : 'OFF';
   $<HTMLSelectElement>('vid-quality').value = String(p.videoQuality);
@@ -327,6 +333,12 @@ connSlider.addEventListener('input', () => ($('dl-conn-val').textContent = connS
 connSlider.addEventListener('change', () => bro.setPrefs({ downloadConnections: Number(connSlider.value) }));
 $('dl-speed').addEventListener('change', () => bro.setPrefs({ downloadSpeedLimit: Number($<HTMLSelectElement>('dl-speed').value) }));
 $('dl-max').addEventListener('change', () => bro.setPrefs({ maxDownloads: Number($<HTMLSelectElement>('dl-max').value) }));
+function setHours(on = $('dl-hours').getAttribute('aria-checked') === 'true'): void {
+  if (dlFrom.value && dlTo.value) bro.setPrefs({ downloadHours: { on, from: dlFrom.value, to: dlTo.value } });
+}
+dlFrom.addEventListener('change', () => setHours());
+dlTo.addEventListener('change', () => setHours());
+$('dl-hours').addEventListener('click', () => setHours($('dl-hours').getAttribute('aria-checked') !== 'true'));
 $('dl-torrents').addEventListener('click', () =>
   bro.setPrefs({ torrents: $('dl-torrents').getAttribute('aria-checked') !== 'true' }),
 );

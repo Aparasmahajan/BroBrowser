@@ -5,7 +5,7 @@
  */
 export class RateLimiter {
   /** Bytes per second, 0 = no limit. */
-  rate = 0;
+  constructor(public rate = 0) {}
   private free = 0;
 
   /** `bytes` just arrived: how long (ms) to wait before reading more. */

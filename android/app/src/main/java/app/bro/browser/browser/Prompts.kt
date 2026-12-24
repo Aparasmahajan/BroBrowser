@@ -13,6 +13,8 @@ sealed interface Prompt {
     class OpenApp(val label: String, val intent: Intent, val fallback: (() -> Unit)?) : Prompt { override fun cancel() { fallback?.invoke() } }
     class HttpAuth(val host: String, val realm: String, val answer: (Pair<String, String>?) -> Unit) : Prompt { override fun cancel() = answer(null) }
     class Pair_(val pairing: Paired) : Prompt { override fun cancel() = Unit }
+    /** `other`: what else can be done with it. */
+    class Torrent(val name: String, val otherLabel: String?, val other: () -> Unit, val start: () -> Unit) : Prompt { override fun cancel() = Unit }
     class Download(val request: app.bro.browser.downloads.DownloadRequest) : Prompt { override fun cancel() = Unit }
 }
 

@@ -283,6 +283,18 @@
             </div>
             <div class="row">
               <div class="row-label">
+                <strong>Download hours</strong>
+                <small>Big files and torrents wait in the queue and only run between these times, every day Bro is open.
+                  Files under 20 MB don’t wait, and “Start now” always works.</small>
+              </div>
+              <div class="row-control">
+                <input id="dl-from" class="field" type="time" aria-label="From" /> –
+                <input id="dl-to" class="field" type="time" aria-label="Until" />
+                <button id="dl-hours" class="pill" role="switch" aria-checked="false" aria-label="Download hours"><span class="dot"></span><span id="dl-hours-text">OFF</span></button>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-label">
                 <strong>Open magnet links and .torrent files in Bro</strong>
                 <small>Torrents download into the folder above and stop when they finish (no seeding). Turn this off to
                   hand them to your torrent app instead.</small>

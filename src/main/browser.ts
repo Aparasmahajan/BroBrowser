@@ -14,6 +14,7 @@ import { commandHandlers } from './commands';
 import { Profiles, DEFAULT_PROFILE } from './profiles';
 import { DownloadManager } from './downloads';
 import { SPEED_LIMITS } from './rate-limit';
+import { isTime } from '../shared/hours';
 import { hostKey } from '../shared/sites';
 import { OfflineManager } from './offline';
 import { VideoTools } from './video-tools';
@@ -74,6 +75,7 @@ const DEFAULT_PREFS: Prefs = {
   downloadConnections: 8,
   maxDownloads: 4,
   downloadSpeedLimit: 0,
+  downloadHours: { on: false, from: '01:00', to: '07:00' },
   torrents: true,
   videoQuality: 720,
   videoSubtitles: true,
@@ -201,6 +203,7 @@ export class Browser {
       (partition) => (partition ? session.fromPartition(partition) : session.defaultSession),
     );
     this.downloads.setSpeedLimit(this.getPrefs().downloadSpeedLimit);
+    this.downloads.onNotice = (text) => this.notice(text);
     this.videoTools = new VideoTools(send);
     this.cleanShare = new CleanShare(() => this.wins.map((w) => w.mw.win), send);
     this.screenshotGuard = new ScreenshotGuard(() => this.wins.map((w) => w.mw.win));
@@ -1400,6 +1403,8 @@ export class Browser {
       next.maxDownloads = Math.min(10, Math.max(1, Math.round(p.maxDownloads)));
     }
     if (typeof p.downloadSpeedLimit === 'number' && SPEED_LIMITS.includes(p.downloadSpeedLimit)) next.downloadSpeedLimit = p.downloadSpeedLimit;
+    const hours = p.downloadHours;
+    if (hours && isTime(hours.from) && isTime(hours.to)) next.downloadHours = { on: hours.on === true, from: hours.from, to: hours.to };
     if (typeof p.torrents === 'boolean') next.torrents = p.torrents;
     if (typeof p.videoQuality === 'number' && VIDEO_QUALITIES.some(([q]) => q === p.videoQuality)) next.videoQuality = p.videoQuality;
     if (typeof p.videoSubtitles === 'boolean') next.videoSubtitles = p.videoSubtitles;
@@ -1414,7 +1419,7 @@ export class Browser {
     this.send(Event.PrefsChanged, next);
     this.screenshotGuard.setEnabled(next.screenshotGuard); // Linux screenshot guard on/off
     this.downloads.setSpeedLimit(next.downloadSpeedLimit);
-    this.downloads.schedule(); // a higher limit starts queued downloads right away
+    this.downloads.tick(); // a higher limit or other hours: start or hold downloads right away
   }
 
   // --- Downloads ---------------------------------------------------------------

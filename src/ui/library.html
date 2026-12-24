@@ -85,6 +85,27 @@
       </main>
     </div>
 
+    <dialog id="dl-opts" class="dl-opts" aria-labelledby="dl-opts-name">
+      <h3 id="dl-opts-name"></h3>
+      <label id="dl-opts-speed" class="dl-opt"><span>Speed limit</span><select id="dl-opts-limit" class="select"></select></label>
+      <div class="dl-opt">
+        <label for="dl-opts-at">Start at</label>
+        <input id="dl-opts-at" class="field" type="datetime-local" />
+        <button id="dl-opts-later" class="link-btn">Start then</button>
+      </div>
+      <form id="dl-opts-link" autocomplete="off">
+        <label for="dl-opts-url">Continue with a new link</label>
+        <small>Link expired? Open the page it came from, copy the download link again and paste it here. <span id="dl-opts-kept"></span></small>
+        <div class="dl-opt">
+          <input id="dl-opts-url" class="field grow" type="text" spellcheck="false" placeholder="https://…" />
+          <button type="submit" class="text-btn accent">Continue</button>
+        </div>
+        <button type="button" id="dl-opts-page" class="link-btn">Open the page</button>
+      </form>
+      <p id="dl-opts-msg" class="form-msg" role="status"></p>
+      <div class="dl-opts-end"><button id="dl-opts-close" class="text-btn">Close</button></div>
+    </dialog>
+
     <script src="library.js"></script>
   </body>
 </html>
